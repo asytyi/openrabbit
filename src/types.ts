@@ -37,6 +37,10 @@ export interface ReviewContext {
   repo: string;
   pullNumber: number;
   githubToken: string;
+  scope?: {
+    baseBranchPattern: string;
+    requester?: string;
+  };
   llmProvider?: LLMProvider;
   llmApiUrl: string;
   llmApiKey: string;

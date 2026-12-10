@@ -27,6 +27,7 @@ function normalizeReviewLens(value: string): import('./types.js').ReviewLens {
 
 async function run(): Promise<void> {
   const githubToken = getInputValue('github_token', process.env.GITHUB_TOKEN ?? '', 'GITHUB_TOKEN');
+  const baseBranchPattern = getInputValue('base_branch_pattern', '', 'BASE_BRANCH_PATTERN');
   const llmProvider = getInputValue('llm_provider', 'openai-compatible', 'LLM_PROVIDER') as import('./types.js').LLMProvider;
   const llmApiUrl = getInputValue('llm_api_url', process.env.LLM_API_URL ?? 'https://openrouter.ai/api/v1', 'LLM_API_URL') ?? 'https://openrouter.ai/api/v1';
   const llmApiKey = getInputValue('llm_api_key', process.env.LLM_API_KEY ?? '', 'LLM_API_KEY');
@@ -37,7 +38,17 @@ async function run(): Promise<void> {
   const reviewLens = normalizeReviewLens(getInputValue('review_lens', process.env.REVIEW_LENS ?? 'default', 'REVIEW_LENS') ?? 'default');
   const debiasedMode = parseBoolean(getInputValue('debiased_mode', process.env.DEBIASED_MODE ?? 'false', 'DEBIASED_MODE') ?? 'false');
   const repository = github.context.repo;
-  const pullRequestNumber = github.context.payload.pull_request?.number;
+  const { eventName, payload } = github.context;
+  const { comment, issue } = payload;
+  const isComment = eventName === 'issue_comment';
+  const requester = isComment ? comment?.user?.login : undefined;
+  if (isComment && (
+    !baseBranchPattern || payload.action !== 'created' || !issue?.pull_request ||
+    comment?.body !== '/review' || comment.user?.type !== 'User' || !requester
+  )) {
+    return;
+  }
+  const pullRequestNumber = isComment ? issue?.number : payload.pull_request?.number;
 
   if (!llmApiKey) {
     core.setFailed('LLM API key is required through llm_api_key input or LLM_API_KEY env var.');
@@ -54,6 +65,7 @@ async function run(): Promise<void> {
     repo: repository.repo,
     pullNumber: pullRequestNumber,
     githubToken,
+    scope: baseBranchPattern ? { baseBranchPattern, requester } : undefined,
     llmProvider: llmProvider as import('./types.js').LLMProvider,
     llmApiUrl,
     llmApiKey,
