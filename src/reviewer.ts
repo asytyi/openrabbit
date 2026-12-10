@@ -957,20 +957,73 @@ function formatCommentBody(comment: ReviewComment, language: ReviewLanguage, inl
   return parts.join('\n\n');
 }
 
+function matchesBaseBranch(branch: string, pattern: string): boolean {
+  if (pattern.startsWith('!') || /[?+\[\]\\]/.test(pattern)) {
+    throw new Error('Use an exact base branch name or a pattern with * and **.');
+  }
+  const expression = pattern.split(/(\*\*|\*)/).map((part) => {
+    if (part === '**') return '.*';
+    if (part === '*') return '[^/]*';
+    return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }).join('');
+  return new RegExp(`^${expression}$`).test(branch);
+}
+
 export async function runReview(context: ReviewContext): Promise<void> {
   const reviewLanguage = context.reviewLanguage ?? 'en';
   const octokit = new Octokit({ auth: context.githubToken });
-  const { data: pullRequest } = await octokit.rest.pulls.get({
+  const pullRequestParams = {
     owner: context.owner,
     repo: context.repo,
     pull_number: context.pullNumber,
-  });
+  };
+  const { data: pullRequest } = await octokit.rest.pulls.get(pullRequestParams);
+
+  if (context.scope) {
+    const { baseBranchPattern, requester } = context.scope;
+    if (
+      pullRequest.state !== 'open' || pullRequest.head.repo?.id !== pullRequest.base.repo.id ||
+      !matchesBaseBranch(pullRequest.base.ref, baseBranchPattern)
+    ) {
+      console.info('Skipping PR outside the configured review scope.');
+      return;
+    }
+    if (requester) {
+      let permission: string;
+      try {
+        const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
+          owner: context.owner,
+          repo: context.repo,
+          username: requester,
+        });
+        permission = data.permission;
+      } catch (error) {
+        if ((error as { status?: number }).status !== 404) throw error;
+        permission = 'none';
+      }
+      if (permission !== 'admin' && permission !== 'write') {
+        console.info('Skipping /review from a user without write access.');
+        return;
+      }
+    }
+  }
+
+  async function ensureCurrentPullRequest(): Promise<void> {
+    const { data: current } = await octokit.rest.pulls.get(pullRequestParams);
+    if (
+      current.state !== 'open' || current.head.sha !== pullRequest.head.sha ||
+      current.base.ref !== pullRequest.base.ref || current.base.sha !== pullRequest.base.sha
+    ) {
+      throw new Error('The pull request changed during review. Comment /review to try again.');
+    }
+  }
 
   const [{ changedFiles, skippedFiles }, linkedIssues, repositoryFiles] = await Promise.all([
     fetchPullRequestFiles(octokit, context.owner, context.repo, context.pullNumber),
     fetchLinkedIssues(octokit, context.owner, context.repo, pullRequest.body),
     collectRepositoryFiles(process.cwd()),
   ]);
+  if (context.scope) await ensureCurrentPullRequest();
 
   // Detect Dependabot PRs and set a concise, lockfile-focused instruction
   const author = (pullRequest.user && (pullRequest.user as any).login) || '';
@@ -1229,5 +1282,6 @@ export async function runReview(context: ReviewContext): Promise<void> {
     createParams.comments = mappedComments.map((c) => ({ path: c.path, position: c.position, body: c.body }));
   }
 
+  if (context.scope) await ensureCurrentPullRequest();
   await octokit.rest.pulls.createReview(createParams as any);
 }

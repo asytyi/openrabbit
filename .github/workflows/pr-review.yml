@@ -2,23 +2,40 @@ name: OpenRabbit Reviewer
 
 on:
   pull_request_target:
-    types: [opened, reopened, edited, synchronize]
+    types: [opened]
+    branches:
+      - &review-branch-pattern 'review*'
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
+  issues: read
   pull-requests: write
 
 jobs:
   review:
+    if: >-
+      (github.event_name == 'pull_request_target' &&
+        github.event.pull_request.head.repo.id == github.event.repository.id) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        github.event.issue.state == 'open' && github.event.comment.user.type == 'User' &&
+        github.event.comment.body == '/review')
     runs-on: ubuntu-latest
     steps:
+      - name: Check out the workflow revision
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
       - name: OpenRabbit
-        uses: asytyi/openrabbit@main
+        uses: ./
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          base_branch_pattern: *review-branch-pattern
           llm_api_key: ${{ secrets.LLM_API_KEY }}
-          llm_api_url: https://routerai.ru/api/v1
-          llm_model: moonshotai/kimi-k2.7-code
+          llm_api_url: ${{ vars.LLM_API_URL || 'https://routerai.ru/api/v1' }}
+          llm_model: ${{ vars.LLM_MODEL || 'moonshotai/kimi-k2.7-code' }}
           review_mode: both
           review_language: ru
           tone_mode: balanced

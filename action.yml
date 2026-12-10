@@ -4,6 +4,9 @@ inputs:
   github_token:
     description: GitHub token for PR review actions
     required: false
+  base_branch_pattern:
+    description: Optional base branch pattern with * or ** for same-repository reviews and the /review command
+    required: false
   llm_provider:
     description: LLM request mode (openai-compatible, groq, or openrouter)
     required: false
@@ -60,6 +63,7 @@ runs:
       working-directory: ${{ github.action_path }}
       env:
         GITHUB_TOKEN: ${{ inputs.github_token }}
+        BASE_BRANCH_PATTERN: ${{ inputs.base_branch_pattern }}
         LLM_PROVIDER: ${{ inputs.llm_provider }}
         LLM_API_URL: ${{ inputs.llm_api_url }}
         LLM_API_KEY: ${{ inputs.llm_api_key }}
