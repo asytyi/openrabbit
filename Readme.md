@@ -1,174 +1,101 @@
-
-
-<h1 align="center">OpenRabbit</h1>
-
-<p align="center">
-  free, open-source, self-hosted GitHub PR reviewer that replaces third party reviewing tools. 
-</p>
-
-<p align="center">
-  <b>:copilot:</b> <a href="https://github.com/Aledon8/OpenLeukemia/pull/12"><b>See Example PR</b></a><br>
-  <b>✦</b> <a href="https://aryan.my/posts/open-rabbit"><b>Must read article on openrabbit</b></a><br>
-  <sub></sub>
-</p>
-
----
-
-
-
-<p align="center">
-  <i>Thanks to the contributors and maintainers for making OpenRabbit possible.</i>
-</p>
-<!--
-<p align="center">
-  <a href="https://github.com/aryan6673/openrabbit/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=aryan6673/openrabbit" />
-  </a>
-</p>
--->
-
-## Overview
-
-OpenRabbit is an open-source GitHub pull request reviewer. It analyzes PR diffs with a model at one OpenAI-compatible endpoint and posts a summary and inline findings. Reviews can be written in English or Russian. Findings that call for a code change include a copyable prompt for an AI coding agent.
-
----
-
-### Zero Hosting Required
-
-OpenRabbit runs in GitHub Actions and sends the PR diff and review context directly to the LLM endpoint you configure.
-
----
-
-## Quickstart with RouterAI
-
-In your repository, go to **Settings → Secrets and variables → Actions** and create a repository secret named `LLM_API_KEY` with your RouterAI API key. Save the workflow below as `.github/workflows/pr-review.yml`. It uses `moonshotai/kimi-k2.7-code` to review pull requests in Russian.
-
-```yaml
-name: OpenRabbit Reviewer
-
-on:
-  pull_request_target:
-    types: [opened, reopened, edited, synchronize]
-
-permissions:
-  contents: read
-  pull-requests: write
-
-jobs:
-  review:
-    runs-on: ubuntu-latest
-    steps:
-      - name: OpenRabbit
-        uses: asytyi/openrabbit@main
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          llm_api_key: ${{ secrets.LLM_API_KEY }}
-          llm_api_url: https://routerai.ru/api/v1
-          llm_model: moonshotai/kimi-k2.7-code
-          review_language: ru
-          review_mode: both
-          tone_mode: balanced
-```
-
----
-
-## Scoped reviews and `/review`
-
-The workflow in this repository automatically reviews newly opened PRs from the same repository into branches matching `review*`, such as `review` or `review-test`. To review the current diff again, add a new comment containing exactly `/review` in the open PR's Conversation tab. Repository members with write access or higher can run the command. Each run publishes a separate GitHub review with comments and a summary.
-
-GitHub skips automatic `pull_request` workflows when the PR has a merge conflict. Use `/review` in that case. The workflow loads the reviewer from the repository's default branch.
-
-Edit the `review-branch-pattern` anchor in `.github/workflows/pr-review.yml` to change the pattern for both triggers. The scoped workflow accepts an exact branch name, `*` for characters within one path segment, or `**` to include `/`. Keep the workflow on the default branch for the comment command. Optionally set the `LLM_API_URL` and `LLM_MODEL` Actions variables to override the RouterAI defaults. Set the `LLM_API_KEY` Actions secret for either trigger.
-
----
-
-## The Open Source Fight
-
-**OpenRabbit is a stand for [Open Source Ethics](https://www.openresourcelibrary.com/concepts/ethics/).**
-
-OpenRabbit remove risks by shifting the power back to the developer. By running client-side in your own CI/CD, you maintain **total data sovereignty**. We believe you shouldn't have to trade your project's security for AI productivity.
-
----
-
-## Features
-
-- **Fixes the "Context Blindness" Problem**  
-  Most AI reviewers act like your code exists in isolation, which is kinda dumb. OpenRabbit actually tries to understand the whole project:  
-  - **Two-Stage File Fetch**: If it feels like it’s missing context, it can pull in extra files instead of just judging the diff blindly.  
-  - **Linked Issue Awareness**: It reads linked GitHub issues so it knows what the code is *supposed* to do, not just if it compiles.
-
-- **"Socratic Scaffold" (Basically a Mentor Mode)**  
-  Instead of just dumping the answer, it acts like a mentor and asks questions so you figure stuff out yourself. It explains *why* something is wrong or risky, not just *what* is wrong. It only gives direct fixes when it’s something simple or obvious.
-
-- **"Performance & Scalability Expert"**  
-  This one is for serious code. It checks for things like race conditions, memory leaks, and slow logic (like O(n²)). It also makes sure you’re not ignoring caching or rewriting stuff that already exists. Basically, it asks: “Will this still work if traffic becomes 10x?”
-
-- **"Security Auditor" (Catches Real Issues, Not Fake Ones)**  
-  It ignores the PR description at first so it doesn’t get biased and just looks at the code. Then it checks for real problems like SQL injection, XSS, or broken auth. It also calls out fake “security improvements” where someone removes checks but claims things got safer.
-
-- **No More "AI Slop"**  
-  You know that polished but useless AI feedback? Yeah, this avoids that:  
-  - **Suggestion Validation**: It checks if suggestions actually match your code before showing them.  
-  - **Senior Engineer Voice**: It talks more like a real tech lead instead of nitpicking random naming stuff.
-
-- **Stops "Vibe Coding" (DRIFT Detection)**  
-  It flags when you change stuff that has nothing to do with the PR. Like random refactors or cleanup. It tells you to move that into a separate PR so things stay clean and easy to review.
-
----
-
-## Endpoint and language settings
-
-In the default `openai-compatible` mode, OpenRabbit appends `/chat/completions` to the base URL. For RouterAI, the resulting request is `POST https://routerai.ru/api/v1/chat/completions`. To switch services, set the base URL, model, and API key for the new service.
-
-| GitHub Actions input | CLI flag | CLI environment variable | Value |
-| --- | --- | --- | --- |
-| `llm_api_url` | `--llm-api-url` | `LLM_API_URL` | Base URL, including the API version path if required. Defaults to `https://openrouter.ai/api/v1`. |
-| `llm_model` | `--llm-model` | `LLM_MODEL` | Model ID accepted by the endpoint. Defaults to `openrouter/free`. |
-| `llm_api_key` | `--llm-api-key` | `LLM_API_KEY` | API key for the configured service. Required. |
-| `review_language` | `--review-language` | `REVIEW_LANGUAGE` | `en` (default) or `ru`. Applies to the summary, headings, inline findings, and agent prompts. |
-| `llm_provider` | `--llm-provider` | `LLM_PROVIDER` | `openai-compatible` (default). `groq` and `openrouter` retain their legacy request behavior. |
-
-When migrating a workflow that sets `OPENAI_BASE_URL` or `OPENROUTER_BASE_URL`, move the base URL to `with.llm_api_url` and omit `llm_provider` to select the default mode.
-
-## Prompts for coding agents
-
-Each finding that calls for a code change includes a copyable block with the repository-relative file path, line number in the PR head, problem, and required fix. An applicable GitHub suggestion appears alongside the prompt. If the finding cannot be anchored to a line, OpenRabbit includes the finding and its prompt in the review body. Clarification questions appear on their own.
-
-**Промт для ИИ-агента**
-
-```text
-Место в коде: src/pagination.ts:42
-Проблема: При нумерации страниц с 1 значение 0 даёт отрицательное смещение.
-Исправление: Проверьте, что page — целое число не меньше 1, перед вычислением смещения.
-```
-
----
-
-## Review Modes
-
-- `summary` posts the review summary.
-- `inline` focuses on inline findings and keeps the review summary brief.
-- `both` posts the full summary and inline findings. This is the default.
-
----
-
-## Contributing
-
-- Open an issue or PR  
-- See `src/llm` for adding new provider adapters  
-
----
-
-## License
-
-Licensed under the MIT license.
-
----
+# OpenRabbit
 
 ![version](https://img.shields.io/badge/version-v0.0.2-orange)
 
-<a href="https://www.producthunt.com/products/openrabbit?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-openrabbit" target="_blank" rel="noopener noreferrer"><img alt="OpenRabbit - Free, AI PR reviewer that runs entirely in GitHub Actions | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1165149&amp;theme=dark&amp;t=1781176965489"></a>
-[![Open Rabbit - GitHub Marketplace](https://cdn.hackclub.com/019eb67a-89f3-7264-aa55-c697e4c45795/download.svg)](https://github.com/marketplace/actions/open-rabbit)
-[![Featured on Awesome AI Tools](https://cdn.hackclub.com/019eb679-3515-7725-ae81-247779e87c88/download.svg)](https://github.com/eudk/awesome-ai-tools)
+OpenRabbit проводит ревью pull request через OpenAI-совместимый API. Серверный режим подключается один раз ко всей организации GitHub через частную GitHub App. Отдельные workflow-файлы в подключаемых репозиториях не требуются.
 
+## Как запускается ревью
 
+- При открытии PR из ветки того же репозитория OpenRabbit проверяет имя целевой ветки. Поддерживаются черновики. По умолчанию достаточно совпадения с `review*` или `master*`.
+- Чтобы повторить проверку актуального diff, оставьте новый комментарий `/review` во вкладке **Conversation** открытого PR. Команда доступна пользователям с правом записи в репозиторий или выше. Для неё действуют те же маски.
+- По умолчанию OpenRabbit использует RouterAI и модель `moonshotai/kimi-k2.7-code`. Модель получает diff, заголовок и описание PR, а также данные связанных issues. Результат публикуется в GitHub от имени приложения как сводка на русском и замечания к строкам. Ревью не блокирует слияние.
+
+## Настройка GitHub App
+
+1. Зарегистрируйте частную GitHub App от имени организации. Укажите адрес сервиса с путём `/webhooks/github`, включите webhook и задайте секрет для проверки подписи.
+2. В **Permissions & events** выдайте разрешения репозитория **Pull requests** на чтение и запись, **Contents** и **Issues** на чтение. Подпишитесь на события **Pull request** и **Issue comment**.
+3. Создайте приватный ключ приложения. Запустите сервис с его ID, ключом, секретом webhook и ключом LLM.
+4. Установите приложение в организации с областью **All repositories**. Эта установка покрывает текущие и будущие репозитории.
+
+[Регистрация GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) · [Установка приложения](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app)
+
+## Настройки сервера
+
+| Переменная | Значение |
+| --- | --- |
+| `GITHUB_ORGANIZATION` | Имя GitHub-организации, например `my-org`. Обязательно. |
+| `GITHUB_APP_ID` | Числовой ID GitHub App. Обязательно. |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | Путь к приватному PEM-ключу приложения. Вместо файла можно задать ключ в `GITHUB_APP_PRIVATE_KEY`. |
+| `GITHUB_WEBHOOK_SECRET` | Секрет webhook из настроек GitHub App. Можно прочитать из файла через `GITHUB_WEBHOOK_SECRET_FILE`. |
+| `LLM_API_KEY` | Ключ API модели. Можно прочитать из файла через `LLM_API_KEY_FILE`. |
+| `OPENRABBIT_BRANCH_PATTERNS` | Маски целевой ветки через запятую. По умолчанию `review*,master*`. |
+| `LLM_API_URL` | Базовый HTTPS-адрес API. По умолчанию `https://routerai.ru/api/v1`. |
+| `LLM_MODEL` | ID модели. По умолчанию `moonshotai/kimi-k2.7-code`. |
+| `PORT` | HTTP-порт сервиса. По умолчанию `3000`. |
+| `OPENRABBIT_DATABASE` | Путь к SQLite. По умолчанию `data/openrabbit.sqlite` при запуске напрямую и `/data/openrabbit.sqlite` в контейнере. |
+
+`*` совпадает с символами внутри одного сегмента имени ветки. Например, `review*` подходит для `review-test`. Для вложенных имён вроде `review/team/demo` добавьте `review/**`.
+
+## Развёртывание
+
+Запустите сервис за HTTPS-прокси. Прокси должен передавать `POST /webhooks/github` и `GET /healthz` на порт сервиса с сохранением исходного тела и заголовков webhook.
+
+### Docker
+
+В примере файл `/etc/openrabbit/server.env` содержит переменные окружения, а PEM-ключ расположен в `/etc/openrabbit/app.pem`. Выдайте пользователю контейнера `node` право чтения PEM-файла.
+
+```bash
+docker build -t openrabbit-server .
+docker volume create openrabbit-data
+docker run -d --name openrabbit --restart unless-stopped \
+  --env-file /etc/openrabbit/server.env \
+  -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/openrabbit-app.pem \
+  --mount type=bind,source=/etc/openrabbit/app.pem,target=/run/secrets/openrabbit-app.pem,readonly \
+  --mount source=openrabbit-data,target=/data \
+  -p 127.0.0.1:3000:3000 openrabbit-server
+```
+
+Сохраняйте том `openrabbit-data` при обновлении контейнера. В нём хранится очередь и учёт обработанных запросов.
+
+### Node.js 24
+
+Задайте переменные окружения из таблицы и выполните команды в каталоге проекта.
+
+```bash
+npm ci
+npm run build
+npm start
+```
+
+### Проверка установки
+
+1. Убедитесь, что `GET /healthz` возвращает `200`, а GitHub показывает успешную доставку webhook.
+2. Откройте PR из ветки того же репозитория, например в `review-test`. Проверьте появление ревью от приложения.
+3. Оставьте `/review` в этом PR и проверьте, что появилось второе ревью. PR в ветку вне масок пропускается.
+
+Сервис сохраняет принятые задания до вызова LLM, повторяет временные ошибки API и после исчерпания попыток оставляет одно уведомление в PR. Повторная доставка одного события не создаёт дубликат ревью. Если GitHub не смог доставить событие во время простоя, повторите доставку из истории webhook приложения. [Документация GitHub о повторной доставке](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
+
+## Запуск через GitHub Actions и CLI
+
+Репозиторий также содержит [GitHub Action](action.yml) и [workflow для собственного репозитория OpenRabbit](.github/workflows/pr-review.yml). Workflow использует маску `review*` и секрет Actions `LLM_API_KEY`. Для PR с конфликтом слияния в этом режиме используйте `/review`.
+
+Для разового ревью через CLI соберите проект и задайте переменные `GITHUB_TOKEN` и `LLM_API_KEY`.
+
+```bash
+node dist/cli.js --owner=my-org --repo=my-repo --pull-number=123 \
+  --llm-api-url=https://routerai.ru/api/v1 \
+  --llm-model=moonshotai/kimi-k2.7-code --review-language=ru
+```
+
+## Тесты
+
+```bash
+npm test
+npm run test:server
+```
+
+Серверные тесты используют Node.js 24 и проверяют webhook, очередь, авторизацию GitHub App и публикацию ревью с тестовыми ответами GitHub и LLM.
+
+## Лицензия
+
+[Apache License 2.0](LICENSE).
