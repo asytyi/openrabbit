@@ -1,5 +1,6 @@
 export type ReviewMode = 'summary' | 'inline' | 'both';
-export type LLMProvider = 'groq' | 'openrouter';
+export type LLMProvider = 'openai-compatible' | 'groq' | 'openrouter';
+export type ReviewLanguage = 'en' | 'ru';
 export type ToneMode = 'balanced' | 'direct' | 'supportive';
 export type ReviewLens = 'default' | 'security' | 'socratic' | 'performance' | 'scope-guard';
 export interface LLMConfig {
@@ -22,6 +23,7 @@ export interface ReviewComment {
   line: number;
   body: string;
   type?: ReviewCommentType;
+  fix?: string;
   suggestion?: string;
 }
 export interface ReviewResponse {
@@ -35,11 +37,12 @@ export interface ReviewContext {
   repo: string;
   pullNumber: number;
   githubToken: string;
-  llmProvider: LLMProvider;
+  llmProvider?: LLMProvider;
   llmApiUrl: string;
   llmApiKey: string;
   llmModel: string;
   reviewMode: ReviewMode;
+  reviewLanguage?: ReviewLanguage;
   toneMode: ToneMode;
   reviewLens: ReviewLens;
   debiasedMode: boolean;

@@ -87,6 +87,7 @@ function normalizeReviewResponse(value: unknown): ReviewResponse {
         type: typeof item.type === 'string' && VALID_COMMENT_TYPES.includes(item.type as ReviewCommentType)
           ? item.type as ReviewCommentType
           : undefined,
+        fix: typeof item.fix === 'string' ? item.fix.trim() || undefined : undefined,
         suggestion: typeof item.suggestion === 'string' ? item.suggestion.trim() : undefined,
       }))
       .filter((item) => item.path && item.body)
@@ -199,27 +200,27 @@ function describeFetchError(error: unknown): string {
   return details.join(', ');
 }
 
-export class GroqClient implements LLMClient {
+export class OpenAICompatibleClient implements LLMClient {
   readonly apiKey: string;
   readonly apiUrl: string;
   readonly model: string;
 
-  constructor(config: LLMConfig) {
+  constructor(config: LLMConfig, private readonly legacy = false) {
     this.apiKey = config.apiKey;
-    this.apiUrl = config.apiUrl.replace(/\/$/, '');
+    this.apiUrl = config.apiUrl.replace(/\/+$/, '');
     this.model = config.model;
   }
 
   private buildEndpoints(): string[] {
     const base = this.apiUrl;
-    if (base.endsWith('/v1')) {
+    if (!this.legacy || base.endsWith('/v1')) {
       return [`${base}/chat/completions`];
     }
     return [`${base}/v1/chat/completions`, `${base}/chat/completions`];
   }
 
   private buildRequestBody(prompt: string) {
-    return {
+    const request = {
       model: this.model,
       messages: [
         {
@@ -231,6 +232,12 @@ export class GroqClient implements LLMClient {
           content: prompt,
         },
       ],
+    };
+    if (!this.legacy) {
+      return request;
+    }
+    return {
+      ...request,
       temperature: 1,
       max_completion_tokens: 8192,
       top_p: 1,

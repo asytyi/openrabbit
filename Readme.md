@@ -29,19 +29,19 @@
 
 ## Overview
 
-OpenRabbit is a free (you can even get a free llm api explained below), open-source, self-hosted GitHub Pull Request reviewer. It analyzes PR diffs, consults a pluggable LLM provider (Groq / OpenRouter / others), and posts a concise, structured review: a human-readable summary and accurate inline comments or suggestions.
+OpenRabbit is an open-source GitHub pull request reviewer. It analyzes PR diffs with a model at one OpenAI-compatible endpoint and posts a summary and inline findings. Reviews can be written in English or Russian. Findings that call for a code change include a copyable prompt for an AI coding agent.
 
 ---
 
 ### Zero Hosting Required
 
-You don't need to pay for a subscription or manage a server. OpenRabbit runs **completely** on your own GitHub Actions environment. Your code stays in your runner; it is never proxied or stored by a central authority.
+OpenRabbit runs in GitHub Actions and sends the PR diff and review context directly to the LLM endpoint you configure.
 
 ---
 
-## Quickstart in 2 minutes
+## Quickstart with RouterAI
 
-Simply create a file at `.github/workflows/reviewer.yml` and paste the following:
+In your repository, go to **Settings → Secrets and variables → Actions** and create a repository secret named `LLM_API_KEY` with your RouterAI API key. Save the workflow below as `.github/workflows/pr-review.yml`. It uses `moonshotai/kimi-k2.7-code` to review pull requests in Russian.
 
 ```yaml
 name: OpenRabbit Reviewer
@@ -59,33 +59,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: OpenRabbit
-        uses: aryanbrite/openrabbit@main
+        uses: asytyi/openrabbit@main
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           llm_api_key: ${{ secrets.LLM_API_KEY }}
-          llm_provider: openrouter # Or groq
-          llm_model: openrouter/free # Use world-class models for $0
+          llm_api_url: https://routerai.ru/api/v1
+          llm_model: moonshotai/kimi-k2.7-code
+          review_language: ru
           review_mode: both
           tone_mode: balanced
 ```
-> [!IMPORTANT]  
-> ## Setting Up Your API Key Securely
->
-> Never hardcode your API key directly into your workflow file or commit it to GitHub.
->
-> Instead, store it safely using **GitHub Actions Secrets**:
->
-> 1. Open your GitHub repository  
-> 2. Go to **Settings**  
-> 3. Navigate to **Secrets and variables → Actions**  
-> 4. Click **New repository secret**  
-> 5. Create a secret named `LLM_API_KEY`  
-> 6. Paste your API key as the value  
-> 7. Click **Add secret**
->
-> OpenRabbit will automatically use the secret securely inside your GitHub Actions workflow.
->
-> This keeps your API key encrypted and prevents accidental leaks in commits, logs, or pull requests.
+
 ---
 
 ## The Open Source Fight
@@ -122,20 +106,39 @@ OpenRabbit remove risks by shifting the power back to the developer. By running 
 
 ---
 
-## Getting a Free API Key
+## Endpoint and language settings
 
-By default, this project uses the **OpenRouter free model pool**.  
-It’s not perfect, the main issue is rate limits. To deal with that, it automatically rotates between different free models on OpenRouter so you don’t keep hitting the same limit again and again. It works, but it’s not super reliable or consistent.
+In the default `openai-compatible` mode, OpenRabbit appends `/chat/completions` to the base URL. For RouterAI, the resulting request is `POST https://routerai.ru/api/v1/chat/completions`. To switch services, set the base URL, model, and API key for the new service.
 
-If you want better performance and fewer interruptions, you should use your own API key.
+| GitHub Actions input | CLI flag | CLI environment variable | Value |
+| --- | --- | --- | --- |
+| `llm_api_url` | `--llm-api-url` | `LLM_API_URL` | Base URL, including the API version path if required. Defaults to `https://openrouter.ai/api/v1`. |
+| `llm_model` | `--llm-model` | `LLM_MODEL` | Model ID accepted by the endpoint. Defaults to `openrouter/free`. |
+| `llm_api_key` | `--llm-api-key` | `LLM_API_KEY` | API key for the configured service. Required. |
+| `review_language` | `--review-language` | `REVIEW_LANGUAGE` | `en` (default) or `ru`. Applies to the summary, headings, inline findings, and agent prompts. |
+| `llm_provider` | `--llm-provider` | `LLM_PROVIDER` | `openai-compatible` (default). `groq` and `openrouter` retain their legacy request behavior. |
+
+When migrating a workflow that sets `OPENAI_BASE_URL` or `OPENROUTER_BASE_URL`, move the base URL to `with.llm_api_url` and omit `llm_provider` to select the default mode.
+
+## Prompts for coding agents
+
+Each finding that calls for a code change includes a copyable block with the repository-relative file path, line number in the PR head, problem, and required fix. An applicable GitHub suggestion appears alongside the prompt. If the finding cannot be anchored to a line, OpenRabbit includes the finding and its prompt in the review body. Clarification questions appear on their own.
+
+**Промт для ИИ-агента**
+
+```text
+Место в коде: src/pagination.ts:42
+Проблема: При нумерации страниц с 1 значение 0 даёт отрицательное смещение.
+Исправление: Проверьте, что page — целое число не меньше 1, перед вычислением смещения.
+```
 
 ---
 
 ## Review Modes
 
-- **summary:** single summary review comment (no inline comments)  
-- **inline:** post only inline comments and suggestions  
-- **both:** post both the summary and inline comments (default)
+- `summary` posts the review summary.
+- `inline` focuses on inline findings and keeps the review summary brief.
+- `both` posts the full summary and inline findings. This is the default.
 
 ---
 

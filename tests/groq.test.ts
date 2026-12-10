@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { GroqClient } from '../src/llm/groq.js';
+import { createLLMClient } from '../src/llm/index.js';
 
 const { fetchMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
@@ -9,12 +9,12 @@ vi.mock('undici', () => ({
   fetch: fetchMock,
 }));
 
-describe('GroqClient', () => {
+describe('OpenAI-compatible LLM client', () => {
   beforeEach(() => {
     fetchMock.mockReset();
   });
 
-  it('tries the chat completion endpoint first when the base URL already ends with /v1', async () => {
+  it.each(['groq', 'openrouter'] as const)('supports the legacy %s configuration with a versioned base URL', async (provider) => {
     fetchMock
       .mockResolvedValueOnce({
         ok: true,
@@ -29,7 +29,7 @@ describe('GroqClient', () => {
         }),
       });
 
-    const client = new GroqClient({
+    const client = createLLMClient(provider, {
       apiKey: 'test-key',
       apiUrl: 'https://api.groq.com/openai/v1',
       model: 'openai/gpt-oss-120b',
@@ -60,7 +60,7 @@ describe('GroqClient', () => {
       }),
     });
 
-    const client = new GroqClient({
+    const client = createLLMClient('groq', {
       apiKey: 'test-key',
       apiUrl: 'https://api.groq.com/openai',
       model: 'openai/gpt-oss-120b',
@@ -84,7 +84,7 @@ describe('GroqClient', () => {
         text: async () => '{"error":"missing"}',
       });
 
-    const client = new GroqClient({
+    const client = createLLMClient('openrouter', {
       apiKey: 'test-key',
       apiUrl: 'https://api.groq.com/openai',
       model: 'openai/gpt-oss-120b',
@@ -92,6 +92,22 @@ describe('GroqClient', () => {
 
     await expect(client.complete('Review this')).rejects.toThrow(
       'LLM request failed for all endpoints. Errors: request to https://api.groq.com/openai/v1/chat/completions failed: fetch failed | request to https://api.groq.com/openai/chat/completions failed: LLM API error 404 from https://api.groq.com/openai/chat/completions: {"error":"missing"}',
+    );
+  });
+
+  it('uses only the configured base URL when a generic endpoint fails', async () => {
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => 'missing' });
+    const client = createLLMClient(undefined, {
+      apiKey: 'test-key',
+      apiUrl: 'https://llm.example.com/custom/',
+      model: 'test-model',
+    });
+
+    await expect(client.complete('Review this')).rejects.toThrow('LLM API error 404');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://llm.example.com/custom/chat/completions',
+      expect.objectContaining({ method: 'POST' }),
     );
   });
 });

@@ -5,11 +5,11 @@ inputs:
     description: GitHub token for PR review actions
     required: false
   llm_provider:
-    description: LLM provider key
+    description: LLM request mode (openai-compatible, groq, or openrouter)
     required: false
-    default: openrouter
+    default: openai-compatible
   llm_api_url:
-    description: Base URL for the LLM provider
+    description: Base URL for the LLM API, including its version path
     required: false
     default: https://openrouter.ai/api/v1
   llm_api_key:
@@ -23,6 +23,10 @@ inputs:
     description: Create summary, inline comments, or both
     required: false
     default: both
+  review_language:
+    description: Language of the PR review (en or ru)
+    required: false
+    default: en
   tone_mode:
     description: Tone profile for the review output
     required: false
@@ -61,6 +65,7 @@ runs:
         LLM_API_KEY: ${{ inputs.llm_api_key }}
         LLM_MODEL: ${{ inputs.llm_model }}
         REVIEW_MODE: ${{ inputs.review_mode }}
+        REVIEW_LANGUAGE: ${{ inputs.review_language }}
         TONE_MODE: ${{ inputs.tone_mode }}
         REVIEW_LENS: ${{ inputs.review_lens }}
         DEBIASED_MODE: ${{ inputs.debiased_mode }}

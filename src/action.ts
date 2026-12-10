@@ -1,6 +1,6 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
-import { runReview } from './reviewer.js';
+import { normalizeReviewLanguage, runReview } from './reviewer.js';
 
 function getInputValue(name: string, fallback = '', envName?: string): string {
   const input = core.getInput(name);
@@ -27,11 +27,12 @@ function normalizeReviewLens(value: string): import('./types.js').ReviewLens {
 
 async function run(): Promise<void> {
   const githubToken = getInputValue('github_token', process.env.GITHUB_TOKEN ?? '', 'GITHUB_TOKEN');
-  const llmProvider = (getInputValue('llm_provider', process.env.LLM_PROVIDER ?? 'openrouter', 'LLM_PROVIDER') ?? 'openrouter') as import('./types.js').LLMProvider;
+  const llmProvider = getInputValue('llm_provider', 'openai-compatible', 'LLM_PROVIDER') as import('./types.js').LLMProvider;
   const llmApiUrl = getInputValue('llm_api_url', process.env.LLM_API_URL ?? 'https://openrouter.ai/api/v1', 'LLM_API_URL') ?? 'https://openrouter.ai/api/v1';
   const llmApiKey = getInputValue('llm_api_key', process.env.LLM_API_KEY ?? '', 'LLM_API_KEY');
   const llmModel = getInputValue('llm_model', process.env.LLM_MODEL ?? 'openrouter/free', 'LLM_MODEL') ?? 'openrouter/free';
   const reviewMode = (getInputValue('review_mode', process.env.REVIEW_MODE ?? 'both', 'REVIEW_MODE') ?? 'both') as import('./types.js').ReviewMode;
+  const reviewLanguage = normalizeReviewLanguage(getInputValue('review_language', 'en', 'REVIEW_LANGUAGE'));
   const toneMode = (getInputValue('tone_mode', process.env.TONE_MODE ?? 'balanced', 'TONE_MODE') ?? 'balanced') as import('./types.js').ToneMode;
   const reviewLens = normalizeReviewLens(getInputValue('review_lens', process.env.REVIEW_LENS ?? 'default', 'REVIEW_LENS') ?? 'default');
   const debiasedMode = parseBoolean(getInputValue('debiased_mode', process.env.DEBIASED_MODE ?? 'false', 'DEBIASED_MODE') ?? 'false');
@@ -58,6 +59,7 @@ async function run(): Promise<void> {
     llmApiKey,
     llmModel,
     reviewMode: reviewMode as import('./types.js').ReviewMode,
+    reviewLanguage,
     toneMode,
     reviewLens,
     debiasedMode,
