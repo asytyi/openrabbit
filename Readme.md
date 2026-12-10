@@ -76,6 +76,8 @@ jobs:
 
 The workflow in this repository automatically reviews newly opened PRs from the same repository into branches matching `review*`, such as `review` or `review-test`. To review the current diff again, add a new comment containing exactly `/review` in the open PR's Conversation tab. Repository members with write access or higher can run the command. Each run publishes a separate GitHub review with comments and a summary.
 
+GitHub skips automatic `pull_request` workflows when the PR has a merge conflict. Use `/review` in that case. The workflow loads the reviewer from the repository's default branch.
+
 Edit the `review-branch-pattern` anchor in `.github/workflows/pr-review.yml` to change the pattern for both triggers. The scoped workflow accepts an exact branch name, `*` for characters within one path segment, or `**` to include `/`. Keep the workflow on the default branch for the comment command. Optionally set the `LLM_API_URL` and `LLM_MODEL` Actions variables to override the RouterAI defaults. Set the `LLM_API_KEY` Actions secret for either trigger.
 
 ---
