@@ -33,13 +33,55 @@ OpenRabbit is an open-source GitHub pull request reviewer. It analyzes PR diffs 
 
 ---
 
-### Zero Hosting Required
+## Organization-wide server mode
 
-OpenRabbit runs in GitHub Actions and sends the PR diff and review context directly to the LLM endpoint you configure.
+Install one private GitHub App on the organization with **All repositories** to cover current and future repositories. OpenRabbit receives events at one HTTPS webhook and publishes comment-only reviews as the app. Repository onboarding uses the app installation and requires zero per-repository workflow files.
+
+The server reviews newly opened same-repository PRs, including drafts, into `review*` or `master*`. The `*` wildcard stays within a branch segment. Use `**` for nested branch names. Members with write access or higher can request another review by posting `/review` as a new comment in an eligible open PR. RouterAI with `moonshotai/kimi-k2.7-code` is the default, with a Russian summary and inline findings.
+
+### Register and configure the GitHub App
+
+1. Register a **private** GitHub App owned by the organization. Set the webhook URL to the HTTPS deployment URL with `/webhooks/github`, and set a webhook secret. Use `application/json` for webhook deliveries.
+2. Set repository permissions to **Pull requests** read and write, **Contents** read, and **Issues** read. Select the **Pull request** and **Issue comment** events. GitHub supplies **Metadata** read access.
+3. Generate an app private key, configure the service below, then install the app with **All repositories**. Repository access is checked again for each job and GitHub issues a token scoped to that repository.
+
+See [Registering a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app), [Installing your own GitHub App](https://docs.github.com/en/apps/using-github-apps/installing-your-own-github-app), and [Webhook delivery guidance](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks).
+
+### Run the service
+
+| Environment variable | Purpose |
+| --- | --- |
+| `GITHUB_ORGANIZATION` | Required GitHub organization login. |
+| `GITHUB_APP_ID` | Required numeric app ID. |
+| `GITHUB_APP_PRIVATE_KEY_FILE` | Path to the app's PEM private key. `GITHUB_APP_PRIVATE_KEY` accepts the PEM directly. |
+| `GITHUB_WEBHOOK_SECRET` | Required webhook secret. `GITHUB_WEBHOOK_SECRET_FILE` accepts a file path instead. |
+| `LLM_API_KEY` | Required LLM API key. `LLM_API_KEY_FILE` accepts a file path instead. |
+| `OPENRABBIT_BRANCH_PATTERNS` | Comma-separated base branch patterns. Defaults to `review*,master*`. |
+| `LLM_API_URL`, `LLM_MODEL` | Override the RouterAI URL and model. The endpoint must use HTTPS. |
+| `PORT`, `OPENRABBIT_DATABASE` | HTTP port and SQLite path. Defaults to `3000` and `data/openrabbit.sqlite` locally. |
+
+Run `npm ci`, `npm run build`, and `npm start` with Node.js 24. Alternatively, build the Docker image and run it behind a TLS reverse proxy. The example uses an environment file outside the repository and a read-only PEM mount. Make the PEM readable by the container's `node` user.
+
+```bash
+docker build -t openrabbit-server .
+docker volume create openrabbit-data
+docker run -d --name openrabbit --restart unless-stopped \
+  --env-file /etc/openrabbit/server.env \
+  -e GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/openrabbit-app.pem \
+  --mount type=bind,source=/etc/openrabbit/app.pem,target=/run/secrets/openrabbit-app.pem,readonly \
+  --mount source=openrabbit-data,target=/data \
+  -p 127.0.0.1:3000:3000 openrabbit-server
+```
+
+Route `POST /webhooks/github` and `GET /healthz` to the server. Keep the SQLite volume across container restarts. The service validates the webhook signature, persists each accepted job, retries transient API failures, and posts one brief PR notice if a review ultimately fails. It keeps a record of each event's disposition to avoid duplicate reviews. The model receives PR changes, PR metadata, and the linked issue context used by the reviewer.
+
+GitHub retains failed webhook deliveries for redelivery after an outage. Use the app's webhook delivery history to redeliver events that missed the server. [Handling failed deliveries](https://docs.github.com/en/webhooks/using-webhooks/handling-failed-webhook-deliveries)
+
+Run `npm run test:server` with Node.js 24 to verify webhook admission, queue recovery, and review publication against local API fixtures.
 
 ---
 
-## Quickstart with RouterAI
+## GitHub Actions quickstart with RouterAI
 
 In your repository, go to **Settings → Secrets and variables → Actions** and create a repository secret named `LLM_API_KEY` with your RouterAI API key. Save the workflow below as `.github/workflows/pr-review.yml`. It uses `moonshotai/kimi-k2.7-code` to review pull requests in Russian.
 
