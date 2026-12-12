@@ -1,0 +1,53 @@
+services:
+  openrabbit:
+    build: ./src
+    restart: unless-stopped
+    environment:
+      GITHUB_ORGANIZATION: "${GITHUB_ORGANIZATION:?Set GITHUB_ORGANIZATION in .env}"
+      GITHUB_APP_ID: "${GITHUB_APP_ID:?Set GITHUB_APP_ID in .env}"
+      GITHUB_APP_PRIVATE_KEY_FILE: /run/secrets/github-app-key
+      GITHUB_WEBHOOK_SECRET_FILE: /run/secrets/github-webhook-secret
+      LLM_API_KEY_FILE: /run/secrets/llm-api-key
+      LLM_MODEL: "${LLM_MODEL:-}"
+      OPENRABBIT_BRANCH_PATTERNS: "${OPENRABBIT_BRANCH_PATTERNS:-review*,master*}"
+      OPENRABBIT_DATABASE: /data/openrabbit.sqlite
+      PORT: "3000"
+    secrets:
+      - github-app-key
+      - github-webhook-secret
+      - llm-api-key
+    volumes:
+      - openrabbit-data:/data
+    networks:
+      - traefik-proxy
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "${TRAEFIK_NETWORK:?Set TRAEFIK_NETWORK in .env}"
+      traefik.http.routers.openrabbit.rule: "Host(`rabbit.avocadotest.ru`)"
+      traefik.http.routers.openrabbit.entrypoints: websecure
+      traefik.http.routers.openrabbit.tls: "true"
+      traefik.http.routers.openrabbit.tls.certresolver: mytlschallenge
+      traefik.http.routers.openrabbit.service: openrabbit
+      traefik.http.services.openrabbit.loadbalancer.server.port: "3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  traefik-proxy:
+    external: true
+    name: "${TRAEFIK_NETWORK:?Set TRAEFIK_NETWORK in .env}"
+
+volumes:
+  openrabbit-data:
+
+secrets:
+  github-app-key:
+    file: ./secrets/github-app.pem
+  github-webhook-secret:
+    file: ./secrets/github-webhook-secret
+  llm-api-key:
+    file: ./secrets/llm-api-key
