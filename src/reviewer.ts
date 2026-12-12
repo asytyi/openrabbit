@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { Octokit } from '@octokit/rest';
+import { compileBranchPattern } from './branch-pattern.js';
 import { createLLMClient } from './llm/index.js';
 import type {
   ReviewComment,
@@ -8,6 +9,7 @@ import type {
   ReviewContext,
   ReviewLanguage,
   ReviewResponse,
+  ReviewScope,
   ReviewSummary,
   ToneMode,
   ReviewLens,
@@ -957,62 +959,61 @@ function formatCommentBody(comment: ReviewComment, language: ReviewLanguage, inl
   return parts.join('\n\n');
 }
 
-function matchesBaseBranch(branch: string, pattern: string): boolean {
-  if (pattern.startsWith('!') || /[?+\[\]\\]/.test(pattern)) {
-    throw new Error('Use an exact base branch name or a pattern with * and **.');
+export async function getReviewPullRequest(
+  octokit: Octokit,
+  params: { owner: string; repo: string; pull_number: number },
+  scope?: ReviewScope,
+) {
+  const { data: pullRequest } = await octokit.rest.pulls.get(params);
+  if (!scope) return pullRequest;
+
+  const { baseBranchPattern, requester, repositoryId, organization } = scope;
+  const patterns = typeof baseBranchPattern === 'string' ? [baseBranchPattern] : baseBranchPattern;
+  if (
+    pullRequest.state !== 'open' || pullRequest.head.repo?.id !== pullRequest.base.repo.id ||
+    (repositoryId !== undefined && pullRequest.base.repo.id !== repositoryId) ||
+    (organization !== undefined && pullRequest.base.repo.owner.login.toLowerCase() !== organization) ||
+    !patterns.some((pattern) => compileBranchPattern(pattern).test(pullRequest.base.ref))
+  ) {
+    console.info('Skipping PR outside the configured review scope.');
+    return;
   }
-  const expression = pattern.split(/(\*\*|\*)/).map((part) => {
-    if (part === '**') return '.*';
-    if (part === '*') return '[^/]*';
-    return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }).join('');
-  return new RegExp(`^${expression}$`).test(branch);
-}
 
-export async function runReview(context: ReviewContext): Promise<void> {
-  const reviewLanguage = context.reviewLanguage ?? 'en';
-  const octokit = new Octokit({ auth: context.githubToken });
-  const pullRequestParams = {
-    owner: context.owner,
-    repo: context.repo,
-    pull_number: context.pullNumber,
-  };
-  const { data: pullRequest } = await octokit.rest.pulls.get(pullRequestParams);
-
-  if (context.scope) {
-    const { baseBranchPattern, requester } = context.scope;
-    if (
-      pullRequest.state !== 'open' || pullRequest.head.repo?.id !== pullRequest.base.repo.id ||
-      !matchesBaseBranch(pullRequest.base.ref, baseBranchPattern)
-    ) {
-      console.info('Skipping PR outside the configured review scope.');
+  if (requester) {
+    let permission: string;
+    try {
+      const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
+        owner: params.owner, repo: params.repo, username: requester,
+      });
+      permission = data.permission;
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) throw error;
+      permission = 'none';
+    }
+    if (permission !== 'admin' && permission !== 'write') {
+      console.info('Skipping /review from a user without write access.');
       return;
     }
-    if (requester) {
-      let permission: string;
-      try {
-        const { data } = await octokit.rest.repos.getCollaboratorPermissionLevel({
-          owner: context.owner,
-          repo: context.repo,
-          username: requester,
-        });
-        permission = data.permission;
-      } catch (error) {
-        if ((error as { status?: number }).status !== 404) throw error;
-        permission = 'none';
-      }
-      if (permission !== 'admin' && permission !== 'write') {
-        console.info('Skipping /review from a user without write access.');
-        return;
-      }
-    }
   }
+  return pullRequest;
+}
+
+export async function runReview(context: ReviewContext, octokit: Octokit = new Octokit({ auth: context.githubToken })): Promise<void> {
+  const reviewLanguage = context.reviewLanguage ?? 'en';
+  const pullRequestParams = { owner: context.owner, repo: context.repo, pull_number: context.pullNumber };
+  const pullRequest = await getReviewPullRequest(octokit, pullRequestParams, context.scope);
+  if (!pullRequest) return;
+  const { head, base } = pullRequest;
 
   async function ensureCurrentPullRequest(): Promise<void> {
     const { data: current } = await octokit.rest.pulls.get(pullRequestParams);
     if (
-      current.state !== 'open' || current.head.sha !== pullRequest.head.sha ||
-      current.base.ref !== pullRequest.base.ref || current.base.sha !== pullRequest.base.sha
+      current.state !== 'open' || current.head.sha !== head.sha ||
+      current.base.ref !== base.ref || current.base.sha !== base.sha ||
+      (context.hosted && (
+        current.base.repo.id !== base.repo.id || current.head.repo?.id !== head.repo?.id ||
+        current.base.repo.owner.login !== base.repo.owner.login
+      ))
     ) {
       throw new Error('The pull request changed during review. Comment /review to try again.');
     }
@@ -1021,7 +1022,7 @@ export async function runReview(context: ReviewContext): Promise<void> {
   const [{ changedFiles, skippedFiles }, linkedIssues, repositoryFiles] = await Promise.all([
     fetchPullRequestFiles(octokit, context.owner, context.repo, context.pullNumber),
     fetchLinkedIssues(octokit, context.owner, context.repo, pullRequest.body),
-    collectRepositoryFiles(process.cwd()),
+    context.hosted ? [] : collectRepositoryFiles(process.cwd()),
   ]);
   if (context.scope) await ensureCurrentPullRequest();
 
@@ -1057,11 +1058,12 @@ export async function runReview(context: ReviewContext): Promise<void> {
     apiKey: context.llmApiKey,
     apiUrl: context.llmApiUrl,
     model: context.llmModel,
+    signal: context.hosted?.signal,
   });
-  const maxRounds = 2;
+  const maxRounds = context.hosted ? 0 : 2;
   async function fetchFileContent(path: string): Promise<string | null> {
     try {
-      const { data } = await octokit.rest.repos.getContent({ owner: context.owner, repo: context.repo, path, ref: pullRequest.head.sha });
+      const { data } = await octokit.rest.repos.getContent({ owner: context.owner, repo: context.repo, path, ref: head.sha });
       if (!('content' in (data as any)) || typeof (data as any).content !== 'string') {
         return null;
       }
@@ -1215,7 +1217,7 @@ export async function runReview(context: ReviewContext): Promise<void> {
 
   async function suggestionLooksRelevant(path: string, suggestion: string): Promise<boolean> {
     try {
-      const { data } = await octokit.rest.repos.getContent({ owner: context.owner, repo: context.repo, path, ref: pullRequest.head.sha });
+      const { data } = await octokit.rest.repos.getContent({ owner: context.owner, repo: context.repo, path, ref: head.sha });
       if (!('content' in (data as any)) || typeof (data as any).content !== 'string') return false;
       const raw = Buffer.from((data as any).content, 'base64').toString('utf8').toLowerCase();
       const tokens = suggestion.split(/\W+/).filter(Boolean).map((t) => t.toLowerCase()).filter((t) => t.length > 2);
@@ -1268,6 +1270,7 @@ export async function runReview(context: ReviewContext): Promise<void> {
       .map((comment) => `#### \`${comment.path}:${comment.line}\`\n\n${formatCommentBody(comment, reviewLanguage, false)}`)
       .join('\n\n');
   }
+  if (context.hosted) finalBody += `\n\n${context.hosted.marker}`;
 
   const createParams: Record<string, unknown> = {
     owner: context.owner,
@@ -1283,5 +1286,6 @@ export async function runReview(context: ReviewContext): Promise<void> {
   }
 
   if (context.scope) await ensureCurrentPullRequest();
+  context.hosted?.signal.throwIfAborted();
   await octokit.rest.pulls.createReview(createParams as any);
 }

@@ -204,11 +204,13 @@ export class OpenAICompatibleClient implements LLMClient {
   readonly apiKey: string;
   readonly apiUrl: string;
   readonly model: string;
+  private readonly signal?: AbortSignal;
 
   constructor(config: LLMConfig, private readonly legacy = false) {
     this.apiKey = config.apiKey;
     this.apiUrl = config.apiUrl.replace(/\/+$/, '');
     this.model = config.model;
+    this.signal = config.signal;
   }
 
   private buildEndpoints(): string[] {
@@ -250,6 +252,7 @@ export class OpenAICompatibleClient implements LLMClient {
     const endpoints = this.buildEndpoints();
     const body = JSON.stringify(this.buildRequestBody(prompt));
     const failures: string[] = [];
+    let lastFailure: unknown;
 
     for (const url of endpoints) {
       try {
@@ -260,21 +263,30 @@ export class OpenAICompatibleClient implements LLMClient {
             'Content-Type': 'application/json',
           },
           body,
+          signal: this.signal,
+          redirect: this.signal ? 'error' : 'follow',
         });
 
         if (!response.ok) {
           const responseText = await response.text();
-          throw new Error(`LLM API error ${response.status} from ${url}: ${responseText}`);
+          throw Object.assign(new Error(`LLM API error ${response.status} from ${url}: ${responseText}`), {
+            status: response.status,
+            retryAfter: response.headers?.get('retry-after'),
+          });
         }
 
         const responseBody = await response.json();
         const text = extractTextFromResponse(responseBody);
         return parseReviewResponse(text);
       } catch (error) {
+        this.signal?.throwIfAborted();
+        lastFailure = error;
         failures.push(`request to ${url} failed: ${describeFetchError(error)}`);
       }
     }
 
-    throw new Error(`LLM request failed for all endpoints. Errors: ${failures.join(' | ') || 'unknown error'}`);
+    throw new Error(`LLM request failed for all endpoints. Errors: ${failures.join(' | ') || 'unknown error'}`, {
+      cause: lastFailure,
+    });
   }
 }

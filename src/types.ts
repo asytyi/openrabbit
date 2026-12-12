@@ -7,6 +7,7 @@ export interface LLMConfig {
   apiKey: string;
   apiUrl: string;
   model: string;
+  signal?: AbortSignal;
 }
 export type ReviewCommentType = 'bug' | 'scope-drift' | 'reuse' | 'security' | 'question' | 'suggestion' | 'style';
 export interface ReviewSummary {
@@ -32,15 +33,19 @@ export interface ReviewResponse {
   separatePrSuggestions: string[];
   requestedFiles?: string[];
 }
+export interface ReviewScope {
+  baseBranchPattern: string | readonly string[];
+  requester?: string;
+  repositoryId?: number;
+  organization?: string;
+}
 export interface ReviewContext {
   owner: string;
   repo: string;
   pullNumber: number;
   githubToken: string;
-  scope?: {
-    baseBranchPattern: string;
-    requester?: string;
-  };
+  scope?: ReviewScope;
+  hosted?: { marker: string; signal: AbortSignal };
   llmProvider?: LLMProvider;
   llmApiUrl: string;
   llmApiKey: string;

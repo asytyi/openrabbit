@@ -4,6 +4,7 @@ dist
 .vscode
 .env
 .env.*
+/data/
 coverage
 npm-debug.log*
 yarn-debug.log*
