@@ -58,6 +58,32 @@ docker run -d --name openrabbit --restart unless-stopped \
 
 Сохраняйте том `openrabbit-data` при обновлении контейнера. В нём хранится очередь и учёт обработанных запросов.
 
+### Обновление на VPS через Docker Compose
+
+Для [установки с Traefik](deployment/openrabbit-deployment.md) выполните на VPS команды из каталога `/opt/openrabbit`. Клон репозитория находится в `/opt/openrabbit/src`.
+
+```bash
+cd /opt/openrabbit && git -C src status --short --branch
+```
+
+Для текущей ветки проекта ожидается `## main...origin/main`. Если ниже есть изменённые или новые файлы, сначала разберитесь с локальными правками. Если клон ещё на `codex/openrabbit-server`, [переведите его на `main`](deployment/openrabbit-deployment.md#перевод-работающей-установки-на-main).
+
+```bash
+cd /opt/openrabbit &&
+  git -C src pull --ff-only &&
+  docker compose config --quiet &&
+  docker compose up -d --build --no-deps openrabbit
+```
+
+`git pull --ff-only` подтягивает коммиты из отслеживаемой ветки. Если история разошлась, цепочка остановится до пересборки. Compose обновляет контейнер OpenRabbit в существующем проекте и сохраняет том `openrabbit-data` с очередью SQLite.
+
+Дождитесь статуса `healthy` и проверьте, что HTTPS-эндпоинт вернул `ok`.
+
+```bash
+cd /opt/openrabbit && git -C src log -1 --oneline && docker compose ps openrabbit
+curl -fsS https://rabbit.avocadotest.ru/healthz
+```
+
 ### Node.js 24
 
 Задайте переменные окружения из таблицы и выполните команды в каталоге проекта.
