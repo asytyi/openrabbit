@@ -2,11 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildReviewPrompt, parseReviewResponse, runReview } from '../src/reviewer.js';
 import type { ReviewContext } from '../src/types.js';
 
-const { createReview, fetchMock, getPullRequest, getPermission } = vi.hoisted(() => ({
+const { createReview, fetchMock, getPullRequest, getPermission, listReviewComments } = vi.hoisted(() => ({
   createReview: vi.fn(),
   fetchMock: vi.fn(),
   getPullRequest: vi.fn(),
   getPermission: vi.fn(),
+  listReviewComments: vi.fn(),
 }));
 
 vi.mock('undici', () => ({ fetch: fetchMock }));
@@ -17,6 +18,7 @@ vi.mock('@octokit/rest', () => ({
       pulls: {
         get: getPullRequest,
         listFiles: vi.fn(),
+        listReviewComments,
         createReview,
       },
       repos: {
@@ -28,7 +30,8 @@ vi.mock('@octokit/rest', () => ({
     };
 
     paginate = {
-      async *iterator() {
+      async *iterator(endpoint: unknown) {
+        if (endpoint === listReviewComments) return;
         yield { data: [{ filename: 'src/index.ts', patch: '@@ -1,0 +1,2 @@\n+return parse(value);\n+log(value);' }] };
       },
     };

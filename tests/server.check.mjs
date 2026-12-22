@@ -124,7 +124,7 @@ function jsonBody(options) {
   return JSON.parse(typeof options.body === 'string' ? options.body : Buffer.from(options.body).toString());
 }
 
-test('reads the PR with an installation token and publishes distinct, idempotent reviews', async (t) => {
+test('reviews current code with discussion history and replies once in OpenRabbit threads', async (t) => {
   const mock = new MockAgent();
   const dispatcher = getGlobalDispatcher();
   mock.disableNetConnect();
@@ -140,9 +140,13 @@ test('reads the PR with an installation token and publishes distinct, idempotent
   const repo = fixture('payment', 23, 'master');
   const base = '/repos/exampleorg/payment';
   const prPath = `${base}/pulls/7`;
-  const bot = { login: 'org-reviewer[bot]' };
+  const bot = { login: 'org-reviewer[bot]', type: 'Bot' };
+  const author = { login: 'maintainer', type: 'User' };
   const reviews = [];
   const notices = [];
+  const inlineComments = [];
+  const threadReplies = [];
+  let code = 'return parse(input);';
   let modelCalls = 0;
   const jwtHeader = /^bearer [\w-]+\.[\w-]+\.[\w-]+$/i;
   const appToken = /^(?:token|bearer) ghs_mock_installation$/i;
@@ -161,11 +165,12 @@ test('reads the PR with an installation token and publishes distinct, idempotent
       return { token: 'ghs_mock_installation' };
     }).persist();
   githubJson({ path: `${prPath}/reviews?per_page=100`, headers }).reply(200, () => reviews).persist();
-  githubJson({ path: prPath, headers }).reply(200, repo.pull).persist();
+  githubJson({ path: `${prPath}/comments?per_page=100`, headers }).reply(200, () => inlineComments).persist();
+  githubJson({ path: prPath, headers }).reply(200, () => repo.pull).persist();
   githubJson({ path: `${base}/collaborators/maintainer/permission`, headers }).reply(200, { permission: 'write' }).persist();
   githubJson({ path: `${base}/collaborators/reader/permission`, headers }).reply(200, { permission: 'read' }).persist();
-  githubJson({ path: `${prPath}/files?per_page=100`, headers }).reply(200, [{
-    filename: 'src/parse.ts', patch: '@@ -1,0 +1,1 @@\n+return parse(input);',
+  githubJson({ path: `${prPath}/files?per_page=100`, headers }).reply(200, () => [{
+    filename: 'src/parse.ts', patch: `@@ -1,0 +1,1 @@\n+${code}`,
   }]).persist();
   githubJson({ path: `${base}/issues/6`, headers }).reply(200, { number: 6, title: 'Handle null', body: 'Issue context', state: 'open' }).persist();
   githubJson({ path: new RegExp(`${base}/contents/src(?:/|%2F)parse\\.ts`), headers })
@@ -175,6 +180,12 @@ test('reads the PR with an installation token and publishes distinct, idempotent
     reviews.push({ ...review, user: bot });
     return review;
   }).persist();
+  githubJson({ method: 'POST', path: `${prPath}/comments/100/replies`, headers }).reply(201, (request) => {
+    const reply = { ...jsonBody(request), id: 102, in_reply_to_id: 100, user: bot };
+    inlineComments.push(reply);
+    threadReplies.push(reply);
+    return reply;
+  });
   githubJson({ path: `${base}/issues/7/comments?per_page=100`, headers }).reply(200, () => notices).persist();
   githubJson({ method: 'POST', path: `${base}/issues/7/comments`, headers }).reply(201, (request) => {
     const notice = jsonBody(request);
@@ -186,8 +197,22 @@ test('reads the PR with an installation token and publishes distinct, idempotent
       modelCalls++;
       const { model, messages } = jsonBody(request);
       assert.equal(model, 'moonshotai/kimi-k2.7-code');
-      assert.match(messages[1].content, /Issue context/);
-      assert.match(messages[1].content, /return parse\(input\)/);
+      const prompt = messages[1].content;
+      if (prompt.includes('Message to answer:')) {
+        assert.match(prompt, /Нужно обработать пустое значение/);
+        assert.match(prompt, /Проверишь исправление/);
+        assert.match(prompt, /input == null/);
+        return { choices: [{ message: { content: JSON.stringify({ summary: { overview: 'Да, проверка теперь есть.' } }) } }] };
+      }
+      assert.match(prompt, /Issue context/);
+      if (prompt.includes('Previous inline review discussions')) {
+        assert.match(prompt, /input == null/);
+        assert.match(prompt, /Проверишь исправление/);
+        assert.match(prompt, /Нужно обработать пустое значение/);
+        assert.match(prompt, /Omit fixed findings/);
+        return { choices: [{ message: { content: JSON.stringify({ summary: { verdict: 'ready to merge', overview: 'Всё ок.' }, comments: [] }) } }] };
+      }
+      assert.match(prompt, /return parse\(input\)/);
       return { choices: [{ message: { content: JSON.stringify({
         summary: { verdict: 'needs changes', overview: 'Нужно уточнить обработку входа.' },
         comments: [{ path: 'src/parse.ts', line: 1, body: 'Нужно обработать пустое значение.', type: 'bug' }],
@@ -196,21 +221,45 @@ test('reads the PR with an installation token and publishes distinct, idempotent
 
   const process = createJobProcessor(new GitHubApp(config.appId, config.appKey), config);
   assert.equal(await send('pull_request', repo.opened), 202);
-  assert.equal(await send('issue_comment', repo.command(90)), 202);
-  assert.equal(await send('issue_comment', repo.command(91, 'reader')), 202);
-  for (let i = 0; i < 3; i++) {
+  async function processNext() {
     const job = queue.claim();
+    assert.ok(job);
     await process(job, AbortSignal.timeout(2000));
     await process(job, AbortSignal.timeout(2000)); // Simulate recovery after GitHub accepted the POST.
     queue.finish(job);
   }
+  await processNext();
+  assert.equal(reviews[0].comments.length, 1);
+
+  repo.pull.head.sha = 'fixed-sha';
+  code = 'return input == null ? null : parse(input);';
+  const root = { id: 100, path: 'src/parse.ts', line: null, original_line: 1, user: bot, body: 'Нужно обработать пустое значение.' };
+  const question = { id: 101, in_reply_to_id: 100, user: author, body: 'Проверишь исправление?' };
+  const otherQuestion = { ...question, id: 104, in_reply_to_id: 103 };
+  inlineComments.push(root, question, { id: 103, path: root.path, user: author, body: 'Замечание другого ревьюера.' }, otherQuestion);
+  const replyEvent = 'pull_request_review_comment';
+  const replyPayload = (comment) => ({ ...repo.opened, action: 'created', comment });
+  assert.equal(await send(replyEvent, replyPayload(root)), 204);
+  assert.equal(await send(replyEvent, replyPayload({ ...question, user: bot })), 204);
+  assert.equal(await send(replyEvent, replyPayload(otherQuestion)), 202);
+  await processNext();
+  assert.equal(await send(replyEvent, replyPayload(question)), 202);
+  assert.equal(await send(replyEvent, replyPayload(question)), 202);
+  await processNext();
+  assert.equal(queue.claim(), undefined);
+  assert.equal(threadReplies.length, 1);
+  assert.match(threadReplies[0].body, /Да, проверка теперь есть/);
+
+  assert.equal(await send('issue_comment', repo.command(90)), 202);
+  assert.equal(await send('issue_comment', repo.command(91, 'reader')), 202);
+  await processNext();
+  await processNext();
   assert.equal(reviews.length, 2);
-  assert.equal(modelCalls, 2);
-  for (const review of reviews) {
-    assert.equal(review.event, 'COMMENT');
-    assert.equal(review.commit_id, 'head-sha');
-    assert.equal(review.comments.length, 1);
-  }
+  assert.equal(modelCalls, 3);
+  assert.equal(reviews[0].commit_id, 'head-sha');
+  assert.equal(reviews[1].event, 'COMMENT');
+  assert.equal(reviews[1].commit_id, 'fixed-sha');
+  assert.equal(reviews[1].comments, undefined);
 
   assert.equal(await send('issue_comment', repo.command(92)), 202);
   const failed = { ...queue.claim(), phase: 'notify' };

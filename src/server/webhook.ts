@@ -9,6 +9,7 @@ export interface ReviewJob {
   repo: string;
   pullNumber: number;
   requester?: string;
+  reply?: { commentId: number; threadId: number };
 }
 
 interface WebhookOptions {
@@ -43,6 +44,7 @@ function reviewJob(event: string, value: unknown, options: WebhookOptions): Revi
 
   let pullNumber: unknown;
   let requester: string | undefined;
+  let reply: ReviewJob['reply'];
   let trigger: string;
 
   if (event === 'pull_request' && payload.action === 'opened') {
@@ -67,13 +69,21 @@ function reviewJob(event: string, value: unknown, options: WebhookOptions): Revi
     pullNumber = issue.number;
     requester = actor.login;
     trigger = `comment:${comment.id}`;
+  } else if (event === 'pull_request_review_comment' && payload.action === 'created') {
+    const pull = record(payload.pull_request);
+    const comment = record(payload.comment);
+    const { id: commentId, in_reply_to_id: threadId } = comment;
+    if (pull.state !== 'open' || record(comment.user).type !== 'User' || !isId(commentId) || !isId(threadId)) return;
+    pullNumber = pull.number;
+    reply = { commentId, threadId };
+    trigger = `reply:${commentId}`;
   } else {
     return;
   }
 
   if (!isId(pullNumber)) return;
   const id = createHash('sha256').update(`${repositoryId}:${pullNumber}:${trigger}`).digest('hex');
-  return { id, installationId, repositoryId, owner, repo, pullNumber, requester };
+  return { id, installationId, repositoryId, owner, repo, pullNumber, requester, reply };
 }
 
 function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
