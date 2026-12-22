@@ -73,14 +73,26 @@ export function createJobProcessor(app: GitHubApp, config: ServerConfig) {
     const failureMarker = `<!-- openrabbit-review-failed:${job.id} -->`;
 
     // A previous attempt may have posted the review before its response reached the worker.
+    let firstReviewId: number | undefined;
     for await (const response of octokit.paginate.iterator(octokit.rest.pulls.listReviews, { ...pr, per_page: 100 })) {
-      if (response.data.some((review) => review.user?.login === botLogin && review.body?.endsWith(reviewMarker))) return;
+      for (const review of response.data) {
+        if (review.user?.login !== botLogin) continue;
+        if (review.body?.endsWith(reviewMarker)) return;
+        if (/<!-- openrabbit-review:[a-f0-9]{64} -->$/.test(review.body ?? '') &&
+          (firstReviewId === undefined || review.id < firstReviewId)) {
+          firstReviewId = review.id;
+        }
+      }
     }
 
     if (job.phase === 'review') {
       await runReview({
         owner: job.owner, repo: job.repo, pullNumber: job.pullNumber, githubToken: token,
-        scope, hosted: { marker: reviewMarker, signal },
+        scope, hosted: {
+          marker: reviewMarker,
+          signal,
+          summaryReview: job.requester && firstReviewId !== undefined ? { id: firstReviewId, botLogin } : undefined,
+        },
         llmApiKey: config.llmApiKey, llmApiUrl: config.llmApiUrl, llmModel: config.llmModel,
         reviewMode: 'both', reviewLanguage: 'ru', toneMode: 'balanced', reviewLens: 'default', debiasedMode: false,
       }, octokit);

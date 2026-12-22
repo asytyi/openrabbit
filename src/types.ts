@@ -26,6 +26,7 @@ export interface ReviewComment {
   type?: ReviewCommentType;
   fix?: string;
   suggestion?: string;
+  existingThreadId?: number;
 }
 export interface ReviewResponse {
   summary: ReviewSummary;
@@ -45,7 +46,7 @@ export interface ReviewContext {
   pullNumber: number;
   githubToken: string;
   scope?: ReviewScope;
-  hosted?: { marker: string; signal: AbortSignal };
+  hosted?: { marker: string; signal: AbortSignal; summaryReview?: { id: number; botLogin: string } };
   llmProvider?: LLMProvider;
   llmApiUrl: string;
   llmApiKey: string;

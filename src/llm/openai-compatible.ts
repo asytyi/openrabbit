@@ -89,6 +89,9 @@ function normalizeReviewResponse(value: unknown): ReviewResponse {
           : undefined,
         fix: typeof item.fix === 'string' ? item.fix.trim() || undefined : undefined,
         suggestion: typeof item.suggestion === 'string' ? item.suggestion.trim() : undefined,
+        existingThreadId: typeof item.existingThreadId === 'number' && Number.isSafeInteger(item.existingThreadId) && item.existingThreadId > 0
+          ? item.existingThreadId
+          : undefined,
       }))
       .filter((item) => item.path && item.body)
     : [];

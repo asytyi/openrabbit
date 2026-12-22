@@ -16,6 +16,7 @@ export function formatReviewThread(root: ReviewComment, replies: ReviewComment[]
     body: comment.body.slice(0, 1500),
   });
   return {
+    threadId: root.id,
     path: root.path,
     line: root.line,
     originalLine: root.original_line,
@@ -27,7 +28,7 @@ export function formatReviewThread(root: ReviewComment, replies: ReviewComment[]
   };
 }
 
-export function formatReviewHistory(comments: ReviewComment[], paths?: ReadonlySet<string>): string {
+export function formatReviewHistory(comments: ReviewComment[], paths?: ReadonlySet<string>, botLogin?: string): string {
   const repliesByThread = new Map<number, ReviewComment[]>();
   for (const comment of comments) {
     if (comment.in_reply_to_id === undefined) continue;
@@ -38,9 +39,14 @@ export function formatReviewHistory(comments: ReviewComment[], paths?: ReadonlyS
 
   const threads: string[] = [];
   let remainingChars = 16000;
-  for (const root of comments.slice().reverse()) {
-    if (root.in_reply_to_id !== undefined || (paths && !paths.has(root.path))) continue;
-    const thread = JSON.stringify(formatReviewThread(root, repliesByThread.get(root.id) ?? []));
+  const roots = comments.slice().reverse().filter((comment) => comment.in_reply_to_id === undefined);
+  if (botLogin) roots.sort((a, b) => Number(b.user?.login === botLogin) - Number(a.user?.login === botLogin));
+  for (const root of roots) {
+    if (paths && !paths.has(root.path)) continue;
+    const thread = JSON.stringify({
+      ...formatReviewThread(root, repliesByThread.get(root.id) ?? []),
+      openRabbit: botLogin ? root.user?.login === botLogin : undefined,
+    });
     if (thread.length + 1 > remainingChars) continue;
     threads.push(thread);
     remainingChars -= thread.length + 1;

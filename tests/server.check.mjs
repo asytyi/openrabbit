@@ -124,7 +124,7 @@ function jsonBody(options) {
   return JSON.parse(typeof options.body === 'string' ? options.body : Buffer.from(options.body).toString());
 }
 
-test('reviews current code with discussion history and replies once in OpenRabbit threads', async (t) => {
+test('updates the first review and keeps OpenRabbit threads across commands and retries', async (t) => {
   const mock = new MockAgent();
   const dispatcher = getGlobalDispatcher();
   mock.disableNetConnect();
@@ -146,6 +146,7 @@ test('reviews current code with discussion history and replies once in OpenRabbi
   const notices = [];
   const inlineComments = [];
   const threadReplies = [];
+  const newFindings = [];
   let code = 'return parse(input);';
   let modelCalls = 0;
   const jwtHeader = /^bearer [\w-]+\.[\w-]+\.[\w-]+$/i;
@@ -176,10 +177,21 @@ test('reviews current code with discussion history and replies once in OpenRabbi
   githubJson({ path: new RegExp(`${base}/contents/src(?:/|%2F)parse\\.ts`), headers })
     .reply(200, { content: Buffer.from('return parse(input);').toString('base64') }).persist();
   githubJson({ method: 'POST', path: `${prPath}/reviews`, headers }).reply(200, (request) => {
-    const review = jsonBody(request);
-    reviews.push({ ...review, user: bot });
+    const review = { ...jsonBody(request), id: 1, user: bot };
+    reviews.push(review);
     return review;
-  }).persist();
+  });
+  githubJson({ method: 'PUT', path: `${prPath}/reviews/1`, headers }).reply(503, { message: 'Temporary failure' });
+  githubJson({ method: 'PUT', path: `${prPath}/reviews/1`, headers }).reply(200, (request) => {
+    reviews[0].body = jsonBody(request).body;
+    return reviews[0];
+  });
+  githubJson({ method: 'POST', path: `${prPath}/comments`, headers }).reply(201, (request) => {
+    const finding = { ...jsonBody(request), id: 108, user: bot, line: 1 };
+    inlineComments.push(finding);
+    newFindings.push(finding);
+    return finding;
+  });
   githubJson({ method: 'POST', path: `${prPath}/comments/100/replies`, headers }).reply(201, (request) => {
     const reply = { ...jsonBody(request), id: 102, in_reply_to_id: 100, user: bot };
     inlineComments.push(reply);
@@ -210,11 +222,20 @@ test('reviews current code with discussion history and replies once in OpenRabbi
         assert.match(prompt, /Проверишь исправление/);
         assert.match(prompt, /Нужно обработать пустое значение/);
         assert.match(prompt, /Omit fixed findings/);
-        return { choices: [{ message: { content: JSON.stringify({ summary: { verdict: 'ready to merge', overview: 'Всё ок.' }, comments: [] }) } }] };
+        assert.match(prompt, /"threadId":105/);
+        assert.match(prompt, /"openRabbit":true/);
+        return { choices: [{ message: { content: JSON.stringify({
+          summary: { verdict: 'needs changes', overview: 'По-прежнему нужно обработать ошибку parse и проверить тип входа.' },
+          comments: [
+            { path: 'src/parse.ts', line: 1, body: 'Исключение из parse останется необработанным.', type: 'bug', existingThreadId: 105 },
+            { path: 'src/parse.ts', line: 1, body: 'Пробелы нужно удалить перед разбором.', type: 'bug' },
+            { path: 'src/parse.ts', line: 1, body: 'Нужно проверить тип входа.', type: 'bug' },
+          ],
+        }) } }] };
       }
       assert.match(prompt, /return parse\(input\)/);
       return { choices: [{ message: { content: JSON.stringify({
-        summary: { verdict: 'needs changes', overview: 'Нужно уточнить обработку входа.' },
+        summary: { verdict: 'needs changes', overview: 'Нужно обработать пустое значение.' },
         comments: [{ path: 'src/parse.ts', line: 1, body: 'Нужно обработать пустое значение.', type: 'bug' }],
       }) } }] };
     }).persist();
@@ -236,7 +257,9 @@ test('reviews current code with discussion history and replies once in OpenRabbi
   const root = { id: 100, path: 'src/parse.ts', line: null, original_line: 1, user: bot, body: 'Нужно обработать пустое значение.' };
   const question = { id: 101, in_reply_to_id: 100, user: author, body: 'Проверишь исправление?' };
   const otherQuestion = { ...question, id: 104, in_reply_to_id: 103 };
-  inlineComments.push(root, question, { id: 103, path: root.path, user: author, body: 'Замечание другого ревьюера.' }, otherQuestion);
+  const stillOpen = { ...root, id: 105, body: '**Ошибка**. Ошибка parse не перехватывается.' };
+  const unchangedFinding = { ...root, id: 106, body: '**Ошибка**. Пробелы нужно удалить перед разбором.\n\n**Промт для ИИ-агента**\n\nИсправь ввод.' };
+  inlineComments.push(root, question, { id: 103, path: root.path, user: author, body: 'Замечание другого ревьюера.' }, otherQuestion, stillOpen, unchangedFinding);
   const replyEvent = 'pull_request_review_comment';
   const replyPayload = (comment) => ({ ...repo.opened, action: 'created', comment });
   assert.equal(await send(replyEvent, replyPayload(root)), 204);
@@ -250,16 +273,32 @@ test('reviews current code with discussion history and replies once in OpenRabbi
   assert.equal(threadReplies.length, 1);
   assert.match(threadReplies[0].body, /Да, проверка теперь есть/);
 
+  const laterReview = { id: 2, user: bot, body: `Поздняя сводка\n\n<!-- openrabbit-review:${'f'.repeat(64)} -->` };
+  const unrelatedReview = { id: 0, user: author, body: reviews[0].body };
+  reviews.push(laterReview, unrelatedReview);
   assert.equal(await send('issue_comment', repo.command(90)), 202);
   assert.equal(await send('issue_comment', repo.command(91, 'reader')), 202);
+  const refresh = queue.claim();
+  assert.ok(refresh);
+  await assert.rejects(process(refresh, AbortSignal.timeout(2000)), { status: 503 });
+  assert.equal(newFindings.length, 1, 'the new thread was posted before the summary update failed');
+  await process(refresh, AbortSignal.timeout(2000));
+  await process(refresh, AbortSignal.timeout(2000));
+  queue.finish(refresh);
   await processNext();
-  await processNext();
-  assert.equal(reviews.length, 2);
-  assert.equal(modelCalls, 3);
+  assert.equal(reviews.length, 3, 'no additional review was submitted');
+  assert.equal(modelCalls, 4);
   assert.equal(reviews[0].commit_id, 'head-sha');
-  assert.equal(reviews[1].event, 'COMMENT');
-  assert.equal(reviews[1].commit_id, 'fixed-sha');
-  assert.equal(reviews[1].comments, undefined);
+  assert.match(reviews[0].body, /fixed-sha/);
+  assert.match(reviews[0].body, /По-прежнему нужно обработать ошибку/);
+  assert.doesNotMatch(reviews[0].body, /Нужно обработать пустое значение/);
+  assert.match(reviews[1].body, /Поздняя сводка/);
+  assert.equal(newFindings.length, 1);
+  assert.equal(newFindings[0].commit_id, 'fixed-sha');
+  assert.match(newFindings[0].body, /Нужно проверить тип входа/);
+  assert.ok(inlineComments.includes(root));
+  assert.ok(inlineComments.includes(question));
+  assert.ok(inlineComments.includes(threadReplies[0]));
 
   assert.equal(await send('issue_comment', repo.command(92)), 202);
   const failed = { ...queue.claim(), phase: 'notify' };
