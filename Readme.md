@@ -1,6 +1,6 @@
 # OpenRabbit
 
-![version](https://img.shields.io/badge/version-v0.0.6-orange)
+![version](https://img.shields.io/badge/version-v0.0.7-orange)
 
 OpenRabbit проводит ревью pull request через OpenAI-совместимый API. Серверный режим подключается один раз ко всей организации GitHub через частную GitHub App. Отдельные workflow-файлы в подключаемых репозиториях не требуются.
 
