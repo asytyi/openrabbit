@@ -280,7 +280,9 @@ test('updates the first review and keeps OpenRabbit threads across commands and 
   assert.equal(await send('issue_comment', repo.command(91, 'reader')), 202);
   const refresh = queue.claim();
   assert.ok(refresh);
-  await assert.rejects(process(refresh, AbortSignal.timeout(2000)), { status: 503 });
+  const operations = [];
+  await assert.rejects(process(refresh, AbortSignal.timeout(2000), (operation) => operations.push(operation)), { status: 503 });
+  assert.equal(operations.at(-1), 'GitHub update review summary');
   assert.equal(newFindings.length, 1, 'the new thread was posted before the summary update failed');
   await process(refresh, AbortSignal.timeout(2000));
   await process(refresh, AbortSignal.timeout(2000));
@@ -320,12 +322,25 @@ test('retries temporary API errors, then schedules one notification', async (t) 
   };
   const stop = new AbortController();
   const phases = [];
-  await runWorker(queue, async (job) => {
+  const dnsFailure = Object.assign(new Error('getaddrinfo ENOTFOUND private-host'), { code: 'ENOTFOUND' });
+  const failures = [
+    new Error('Model rejected the request', { cause: Object.assign(new Error('Echoed request with private-key'), { status: 503 }) }),
+    new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+    new Error('Upstream request failed', { cause: new TypeError('fetch failed', { cause: dnsFailure }) }),
+  ];
+  const warn = t.mock.method(console, 'warn', () => {});
+  await runWorker(queue, async (job, _signal, reportOperation) => {
     phases.push([job.phase, job.attempts]);
     if (job.phase === 'notify') return stop.abort();
-    throw Object.assign(new Error('temporary error'), { status: 503 });
+    reportOperation('LLM generate review');
+    throw failures[job.attempts - 1];
   }, stop.signal);
   assert.deepEqual(phases, [['review', 1], ['review', 2], ['review', 3], ['notify', 1]]);
   assert.ok(delays[0] >= 14_900 && delays[1] >= 59_900);
   assert.equal(queue.claim(), undefined);
+  const logs = warn.mock.calls.map(({ arguments: [message] }) => message);
+  assert.match(logs[0], /Retrying OpenRabbit job retry \(exampleorg\/repo#7, review, attempt 1\/3, \d+ms, LLM generate review\): HTTP 503 Service Unavailable/);
+  assert.match(logs[1], /attempt 2\/3, \d+ms, LLM generate review\): Request timed out/);
+  assert.match(logs[2], /Review failed for OpenRabbit job retry .*attempt 3\/3, \d+ms, LLM generate review\): Network request failed \(ENOTFOUND\)/);
+  assert.doesNotMatch(logs.join('\n'), /private-key|private-host|Echoed request/);
 });

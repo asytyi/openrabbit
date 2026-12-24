@@ -910,11 +910,14 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
   const reviewLanguage = context.reviewLanguage ?? 'en';
   const pullRequestParams = { owner: context.owner, repo: context.repo, pull_number: context.pullNumber };
   const summaryReview = context.hosted?.summaryReview;
+  const reportOperation = context.hosted?.reportOperation;
+  reportOperation?.('GitHub check PR and access');
   const pullRequest = await getReviewPullRequest(octokit, pullRequestParams, context.scope);
   if (!pullRequest) return;
   const { head, base } = pullRequest;
 
   async function ensureCurrentPullRequest(): Promise<void> {
+    reportOperation?.('GitHub recheck PR revision');
     const { data: current } = await octokit.rest.pulls.get(pullRequestParams);
     if (
       current.state !== 'open' || current.head.sha !== head.sha ||
@@ -928,6 +931,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
     }
   }
 
+  reportOperation?.('GitHub load diff and review context');
   const [{ changedFiles, skippedFiles }, linkedIssues, repositoryFiles, reviewComments] = await Promise.all([
     fetchPullRequestFiles(octokit, context.owner, context.repo, context.pullNumber),
     fetchLinkedIssues(octokit, context.owner, context.repo, pullRequest.body),
@@ -1072,6 +1076,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
     for (let index = 0; index < groups.length; index += 1) {
       const group = groups[index];
       const passLanguageLenses = buildLanguageLenses(group.files);
+      reportOperation?.(`LLM review pass ${index + 1}/${groups.length}`);
       const response = await runReviewPass({
         title: redactedTitle,
         body: redactedBody,
@@ -1088,6 +1093,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
       passSummaries.push(buildPassSummary(group.label, response.summary, response.separatePrSuggestions, reviewLanguage));
     }
     const priorSummaries = truncateText(passSummaries.join('\n\n'), MAX_PASS_SUMMARY_CHARS);
+    reportOperation?.('LLM generate overall summary');
     const synthesisResponse = await runReviewPass({
       title: pullRequest.title,
       body: pullRequest.body,
@@ -1104,6 +1110,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
     allComments = dedupeComments(passComments);
     separatePrSuggestions = uniqueStrings([...passSuggestions, ...synthesisResponse.separatePrSuggestions]);
   } else {
+    reportOperation?.('LLM generate review');
     const response = await runReviewPass({
       title: redactedTitle,
       body: redactedBody,
@@ -1119,6 +1126,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
     separatePrSuggestions = response.separatePrSuggestions;
   }
 
+  reportOperation?.('Prepare review and inline comments');
   const reviewBody = renderSummaryMarkdown(summary, separatePrSuggestions, reviewLanguage);
   const commentablePaths = new Set(changedFiles.map((file) => file.path));
   const existingThreads = summaryReview
@@ -1196,11 +1204,13 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
   if (summaryReview) {
     for (const comment of mappedComments) {
       await ensureCurrentPullRequest();
+      reportOperation?.('GitHub publish inline comment');
       context.hosted?.signal.throwIfAborted();
       await octokit.rest.pulls.createReviewComment({ ...pullRequestParams, ...comment, commit_id: head.sha });
     }
 
     await ensureCurrentPullRequest();
+    reportOperation?.('GitHub update review summary');
     context.hosted?.signal.throwIfAborted();
     await octokit.rest.pulls.updateReview({ ...pullRequestParams, review_id: summaryReview.id, body: finalBody });
     return;
@@ -1220,6 +1230,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
   }
 
   if (context.scope) await ensureCurrentPullRequest();
+  reportOperation?.('GitHub publish review');
   context.hosted?.signal.throwIfAborted();
   await octokit.rest.pulls.createReview(createParams as any);
 }

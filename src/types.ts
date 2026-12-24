@@ -46,7 +46,12 @@ export interface ReviewContext {
   pullNumber: number;
   githubToken: string;
   scope?: ReviewScope;
-  hosted?: { marker: string; signal: AbortSignal; summaryReview?: { id: number; botLogin: string } };
+  hosted?: {
+    marker: string;
+    signal: AbortSignal;
+    summaryReview?: { id: number; botLogin: string };
+    reportOperation?: (operation: string) => void;
+  };
   llmProvider?: LLMProvider;
   llmApiUrl: string;
   llmApiKey: string;
