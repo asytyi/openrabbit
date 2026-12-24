@@ -74,6 +74,8 @@ TRAEFIK_NETWORK=n8n_default
 OPENRABBIT_BRANCH_PATTERNS=review*,master*
 ```
 
+OpenRabbit по умолчанию отводит 30 минут на каждую попытку ревью. Чтобы задать другой лимит, добавьте `OPENRABBIT_REVIEW_TIMEOUT_SECONDS` в `/opt/openrabbit/.env`. Например, `OPENRABBIT_REVIEW_TIMEOUT_SECONDS=2700` даёт 45 минут. Для существующей установки добавьте одноимённую строку из примера ниже в `services.openrabbit.environment` и пересоздайте контейнер.
+
 На сервере выполните в Bash. Группа `1000` нужна для чтения файлов пользователем `node` внутри контейнера. [Файловые секреты Compose](https://docs.docker.com/reference/compose-file/container-spec/) · [Пользователь образа Node.js](https://github.com/nodejs/docker-node/blob/main/24/bookworm-slim/Dockerfile)
 
 ```bash
@@ -212,6 +214,7 @@ services:
       LLM_API_KEY_FILE: /run/secrets/llm-api-key
       LLM_MODEL: "${LLM_MODEL:-}"
       OPENRABBIT_BRANCH_PATTERNS: "${OPENRABBIT_BRANCH_PATTERNS:-review*,master*}"
+      OPENRABBIT_REVIEW_TIMEOUT_SECONDS: "${OPENRABBIT_REVIEW_TIMEOUT_SECONDS:-}"
       OPENRABBIT_DATABASE: /data/openrabbit.sqlite
       PORT: "3000"
     secrets:

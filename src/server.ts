@@ -10,7 +10,7 @@ function start(): void {
   const app = new GitHubApp(config.appId, config.appKey);
   const stopping = new AbortController();
   const server = createWebhookServer({ ...config, enqueue: (job) => queue.enqueue(job) });
-  const worker = runWorker(queue, createJobProcessor(app, config), stopping.signal);
+  const worker = runWorker(queue, createJobProcessor(app, config), stopping.signal, config.reviewTimeoutMs);
 
   function stop(): void {
     if (stopping.signal.aborted) return;

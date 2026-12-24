@@ -12,12 +12,23 @@ import { createWebhookServer } from '../dist/server/webhook.js';
 import { createJobProcessor, runWorker } from '../dist/server/worker.js';
 
 const keys = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const config = readServerConfig({
+const serverEnv = {
   GITHUB_ORGANIZATION: 'ExampleOrg',
   GITHUB_APP_ID: '12345',
   GITHUB_APP_PRIVATE_KEY: keys.privateKey.export({ type: 'pkcs8', format: 'pem' }),
   GITHUB_WEBHOOK_SECRET: 'test-webhook-secret',
   LLM_API_KEY: 'test-model-key',
+};
+const config = readServerConfig(serverEnv);
+
+test('reads the review timeout in seconds and defaults to 30 minutes', () => {
+  assert.equal(config.reviewTimeoutMs, 1_800_000);
+  for (const [value, expected] of [['', 1_800_000], [' 2700 ', 2_700_000], ['2147483', 2_147_483_000]]) {
+    assert.equal(readServerConfig({ ...serverEnv, OPENRABBIT_REVIEW_TIMEOUT_SECONDS: value }).reviewTimeoutMs, expected);
+  }
+  for (const value of ['0', '-1', '1.5', '30m', '2147484']) {
+    assert.throws(() => readServerConfig({ ...serverEnv, OPENRABBIT_REVIEW_TIMEOUT_SECONDS: value }), /OPENRABBIT_REVIEW_TIMEOUT_SECONDS/);
+  }
 });
 
 function fixture(name, id, branch = 'review-docs') {
@@ -328,19 +339,25 @@ test('retries temporary API errors, then schedules one notification', async (t) 
     new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
     new Error('Upstream request failed', { cause: new TypeError('fetch failed', { cause: dnsFailure }) }),
   ];
+  const { reviewTimeoutMs } = readServerConfig({ ...serverEnv, OPENRABBIT_REVIEW_TIMEOUT_SECONDS: '2700' });
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => (
+    phases.length === 1 ? AbortSignal.abort(failures[1]) : new AbortController().signal
+  ));
   const warn = t.mock.method(console, 'warn', () => {});
-  await runWorker(queue, async (job, _signal, reportOperation) => {
+  await runWorker(queue, async (job, signal, reportOperation) => {
     phases.push([job.phase, job.attempts]);
     if (job.phase === 'notify') return stop.abort();
     reportOperation('LLM generate review');
+    signal.throwIfAborted();
     throw failures[job.attempts - 1];
-  }, stop.signal);
+  }, stop.signal, reviewTimeoutMs);
   assert.deepEqual(phases, [['review', 1], ['review', 2], ['review', 3], ['notify', 1]]);
+  assert.deepEqual(timeout.mock.calls.map(({ arguments: [delay] }) => delay), [2_700_000, 2_700_000, 2_700_000, 240_000]);
   assert.ok(delays[0] >= 14_900 && delays[1] >= 59_900);
   assert.equal(queue.claim(), undefined);
   const logs = warn.mock.calls.map(({ arguments: [message] }) => message);
   assert.match(logs[0], /Retrying OpenRabbit job retry \(exampleorg\/repo#7, review, attempt 1\/3, \d+ms, LLM generate review\): HTTP 503 Service Unavailable/);
-  assert.match(logs[1], /attempt 2\/3, \d+ms, LLM generate review\): Request timed out/);
+  assert.match(logs[1], /attempt 2\/3, \d+ms, LLM generate review\): Attempt deadline exceeded \(2700s\)/);
   assert.match(logs[2], /Review failed for OpenRabbit job retry .*attempt 3\/3, \d+ms, LLM generate review\): Network request failed \(ENOTFOUND\)/);
   assert.doesNotMatch(logs.join('\n'), /private-key|private-host|Echoed request/);
 });

@@ -30,6 +30,7 @@ OpenRabbit проводит ревью pull request через OpenAI-совме
 | `GITHUB_WEBHOOK_SECRET` | Секрет webhook из настроек GitHub App. Можно прочитать из файла через `GITHUB_WEBHOOK_SECRET_FILE`. |
 | `LLM_API_KEY` | Ключ API модели. Можно прочитать из файла через `LLM_API_KEY_FILE`. |
 | `OPENRABBIT_BRANCH_PATTERNS` | Маски целевой ветки через запятую. По умолчанию `review*,master*`. |
+| `OPENRABBIT_REVIEW_TIMEOUT_SECONDS` | Общий таймаут одной попытки ревью в секундах. Целое число от `1` до `2147483`. По умолчанию `1800` (30 минут). |
 | `LLM_API_URL` | Базовый HTTPS-адрес API. По умолчанию `https://routerai.ru/api/v1`. |
 | `LLM_MODEL` | ID модели. По умолчанию `moonshotai/kimi-k2.7-code`. |
 | `PORT` | HTTP-порт сервиса. По умолчанию `3000`. |

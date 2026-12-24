@@ -10,6 +10,7 @@ services:
       LLM_API_KEY_FILE: /run/secrets/llm-api-key
       LLM_MODEL: "${LLM_MODEL:-}"
       OPENRABBIT_BRANCH_PATTERNS: "${OPENRABBIT_BRANCH_PATTERNS:-review*,master*}"
+      OPENRABBIT_REVIEW_TIMEOUT_SECONDS: "${OPENRABBIT_REVIEW_TIMEOUT_SECONDS:-}"
       OPENRABBIT_DATABASE: /data/openrabbit.sqlite
       PORT: "3000"
     secrets:

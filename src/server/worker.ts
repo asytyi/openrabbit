@@ -11,7 +11,7 @@ import type { ClaimedJob, ReviewQueue } from './queue.js';
 
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = [15_000, 60_000];
-const ATTEMPT_TIMEOUT_MS = 240_000;
+const REPLY_AND_NOTIFICATION_TIMEOUT_MS = 240_000;
 const NETWORK_ERROR_CODES = new Set([
   'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE',
   'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
@@ -161,9 +161,7 @@ function retryDetails(error: unknown): { retryable: boolean; delay: number; fail
   return { retryable, delay, failure };
 }
 
-function describeFailure(error: unknown, failure: ApiError | undefined, deadlineExceeded: boolean): string {
-  if (deadlineExceeded) return `Attempt deadline exceeded (${ATTEMPT_TIMEOUT_MS / 1000}s)`;
-
+function describeFailure(error: unknown, failure: ApiError | undefined): string {
   // Octokit uses status 500 without a response for transport errors.
   const githubTransportError = failure?.name === 'HttpError' && !failure.response;
   if (failure?.status && !githubTransportError) {
@@ -206,6 +204,7 @@ export async function runWorker(
   queue: ReviewQueue,
   processJob: JobProcessor,
   stopping: AbortSignal,
+  reviewTimeoutMs: number,
 ): Promise<void> {
   while (!stopping.aborted) {
     const job = queue.claim();
@@ -215,7 +214,8 @@ export async function runWorker(
     }
 
     const lease = new AbortController();
-    const deadline = AbortSignal.timeout(ATTEMPT_TIMEOUT_MS);
+    const timeoutMs = job.phase === 'review' && !job.reply ? reviewTimeoutMs : REPLY_AND_NOTIFICATION_TIMEOUT_MS;
+    const deadline = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([stopping, lease.signal, deadline]);
     const started = performance.now();
     let operation = 'Process job';
@@ -239,7 +239,9 @@ export async function runWorker(
       if (lease.signal.aborted) continue;
 
       const { retryable, delay, failure } = retryDetails(error);
-      const reason = describeFailure(error, failure, deadline.aborted);
+      const reason = deadline.aborted
+        ? `Attempt deadline exceeded (${timeoutMs / 1000}s)`
+        : describeFailure(error, failure);
       const elapsedMs = Math.round(performance.now() - started);
       const details = `${job.id} (${job.owner}/${job.repo}#${job.pullNumber}, ${job.reply ? 'reply' : job.phase}, ` +
         `attempt ${job.attempts}/${MAX_ATTEMPTS}, ${elapsedMs}ms, ${operation}): ${reason}`;

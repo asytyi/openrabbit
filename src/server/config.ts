@@ -5,6 +5,7 @@ import { compileBranchPattern } from '../branch-pattern.js';
 export interface ServerConfig {
   port: number;
   databasePath: string;
+  reviewTimeoutMs: number;
   organization: string;
   branchPatterns: string[];
   branchMatchers: RegExp[];
@@ -39,6 +40,13 @@ export function readServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
   const port = Number(env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('PORT must be a valid TCP port.');
 
+  const reviewTimeout = env.OPENRABBIT_REVIEW_TIMEOUT_SECONDS?.trim() || '1800';
+  const reviewTimeoutSeconds = Number(reviewTimeout);
+  // Node's timers support delays up to 2^31 - 1 milliseconds.
+  if (!/^\d+$/.test(reviewTimeout) || reviewTimeoutSeconds < 1 || reviewTimeoutSeconds > 2_147_483) {
+    throw new Error('OPENRABBIT_REVIEW_TIMEOUT_SECONDS must be an integer from 1 to 2147483.');
+  }
+
   const branchPatterns = (env.OPENRABBIT_BRANCH_PATTERNS ?? 'review*,master*').split(',').map((pattern) => pattern.trim());
   const branchMatchers = branchPatterns.map(compileBranchPattern);
   const organization = required('GITHUB_ORGANIZATION').toLowerCase();
@@ -68,6 +76,7 @@ export function readServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
   return {
     port,
     databasePath: env.OPENRABBIT_DATABASE?.trim() || 'data/openrabbit.sqlite',
+    reviewTimeoutMs: reviewTimeoutSeconds * 1000,
     organization,
     branchPatterns,
     branchMatchers,
