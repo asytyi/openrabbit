@@ -51,6 +51,11 @@ export interface ReviewContext {
     signal: AbortSignal;
     summaryReview?: { id: number; botLogin: string };
     reportOperation?: (operation: string) => void;
+    progress?: {
+      start: () => Promise<void>;
+      update: (message: string) => Promise<void>;
+      remove: () => Promise<void>;
+    };
   };
   llmProvider?: LLMProvider;
   llmApiUrl: string;

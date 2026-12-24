@@ -89,7 +89,8 @@ export function createJobProcessor(app: GitHubApp, config: ServerConfig) {
   return async (job: ClaimedJob, signal: AbortSignal, reportOperation?: ReportOperation): Promise<void> => {
     reportOperation?.('GitHub authenticate app installation');
     const { octokit, token, botLogin } = await app.install(job.installationId, job.repositoryId, signal);
-    const pr = { owner: job.owner, repo: job.repo, pull_number: job.pullNumber };
+    const repository = { owner: job.owner, repo: job.repo };
+    const pr = { ...repository, pull_number: job.pullNumber };
     const scope: ReviewScope = {
       baseBranchPattern: config.branchPatterns, repositoryId: job.repositoryId,
       organization: config.organization, requester: job.requester,
@@ -99,6 +100,7 @@ export function createJobProcessor(app: GitHubApp, config: ServerConfig) {
       return;
     }
     const reviewMarker = `<!-- openrabbit-review:${job.id} -->`;
+    const progressMarker = `<!-- openrabbit-review-progress:${job.id} -->`;
     const failureMarker = `<!-- openrabbit-review-failed:${job.id} -->`;
 
     // A previous attempt may have posted the review before its response reached the worker.
@@ -115,6 +117,56 @@ export function createJobProcessor(app: GitHubApp, config: ServerConfig) {
       }
     }
 
+    const issue = { ...repository, issue_number: job.pullNumber };
+    let progressComment: { id: number; body?: string } | undefined;
+    let failurePosted = false;
+    reportOperation?.('GitHub list PR comments');
+    for await (const response of octokit.paginate.iterator(octokit.rest.issues.listComments, { ...issue, per_page: 100 })) {
+      for (const comment of response.data) {
+        if (comment.user?.login !== botLogin) continue;
+        if (comment.body?.endsWith(progressMarker)) progressComment = comment;
+        if (comment.body?.endsWith(failureMarker)) failurePosted = true;
+      }
+      if (progressComment && (job.phase === 'review' || failurePosted)) break;
+    }
+
+    const acknowledgment = job.attempts > 1 ? `Повторяю ревью. Попытка ${job.attempts} из ${MAX_ATTEMPTS}.` : 'Запрос принял.';
+
+    async function saveProgress(message: string, createIfMissing = false): Promise<void> {
+      const body = `${acknowledgment} ${message}\n\n${progressMarker}`;
+      if (progressComment?.body === body) return;
+      signal.throwIfAborted();
+      if (progressComment) {
+        reportOperation?.('GitHub update review progress');
+        try {
+          await octokit.rest.issues.updateComment({ ...repository, comment_id: progressComment.id, body });
+          progressComment.body = body;
+          return;
+        } catch (error) {
+          if ((error as ApiError).status !== 404) throw error;
+          progressComment = undefined;
+        }
+      }
+
+      if (!createIfMissing) return;
+      reportOperation?.('GitHub post review acknowledgment');
+      signal.throwIfAborted();
+      const { data } = await octokit.rest.issues.createComment({ ...issue, body });
+      progressComment = { id: data.id, body };
+    }
+
+    async function removeProgress(): Promise<void> {
+      if (!progressComment) return;
+      reportOperation?.('GitHub delete review progress');
+      signal.throwIfAborted();
+      try {
+        await octokit.rest.issues.deleteComment({ ...repository, comment_id: progressComment.id });
+      } catch (error) {
+        if ((error as ApiError).status !== 404) throw error;
+      }
+      progressComment = undefined;
+    }
+
     if (job.phase === 'review') {
       await runReview({
         owner: job.owner, repo: job.repo, pullNumber: job.pullNumber, githubToken: token,
@@ -122,21 +174,32 @@ export function createJobProcessor(app: GitHubApp, config: ServerConfig) {
           marker: reviewMarker,
           signal,
           reportOperation,
+          progress: {
+            start: () => saveProgress('Начинаю ревью.', true),
+            async update(message) {
+              try {
+                await saveProgress(message);
+              } catch (error) {
+                signal.throwIfAborted();
+                const { failure } = retryDetails(error);
+                console.warn(`Unable to update OpenRabbit review progress for job ${job.id}: ${describeFailure(error, failure)}.`);
+              }
+            },
+            remove: removeProgress,
+          },
           summaryReview: job.requester && firstReviewId !== undefined ? { id: firstReviewId, botLogin } : undefined,
         },
         llmApiKey: config.llmApiKey, llmApiUrl: config.llmApiUrl, llmModel: config.llmModel,
         reviewMode: 'both', reviewLanguage: 'ru', toneMode: 'balanced', reviewLens: 'default', debiasedMode: false,
       }, octokit);
+      await removeProgress();
       return;
     }
 
+    await removeProgress();
+    if (failurePosted) return;
     reportOperation?.('GitHub check PR and access');
     if (!await getReviewPullRequest(octokit, pr, scope)) return;
-    const issue = { owner: job.owner, repo: job.repo, issue_number: job.pullNumber };
-    reportOperation?.('GitHub list PR comments');
-    for await (const response of octokit.paginate.iterator(octokit.rest.issues.listComments, { ...issue, per_page: 100 })) {
-      if (response.data.some((comment) => comment.user?.login === botLogin && comment.body?.endsWith(failureMarker))) return;
-    }
     reportOperation?.('GitHub publish failure notification');
     signal.throwIfAborted();
     await octokit.rest.issues.createComment({

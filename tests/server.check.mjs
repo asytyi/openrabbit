@@ -155,11 +155,15 @@ test('updates the first review and keeps OpenRabbit threads across commands and 
   const author = { login: 'maintainer', type: 'User' };
   const reviews = [];
   const notices = [];
+  const progressComments = new Map();
+  const acknowledgments = [];
   const inlineComments = [];
   const threadReplies = [];
   const newFindings = [];
   let code = 'return parse(input);';
   let modelCalls = 0;
+  let largeDiff = false;
+  let failProgressDelete = false;
   const jwtHeader = /^bearer [\w-]+\.[\w-]+\.[\w-]+$/i;
   const appToken = /^(?:token|bearer) ghs_mock_installation$/i;
   const headers = { authorization: appToken };
@@ -181,19 +185,25 @@ test('updates the first review and keeps OpenRabbit threads across commands and 
   githubJson({ path: prPath, headers }).reply(200, () => repo.pull).persist();
   githubJson({ path: `${base}/collaborators/maintainer/permission`, headers }).reply(200, { permission: 'write' }).persist();
   githubJson({ path: `${base}/collaborators/reader/permission`, headers }).reply(200, { permission: 'read' }).persist();
-  githubJson({ path: `${prPath}/files?per_page=100`, headers }).reply(200, () => [{
-    filename: 'src/parse.ts', patch: `@@ -1,0 +1,1 @@\n+${code}`,
-  }]).persist();
+  githubJson({ path: `${prPath}/files?per_page=100`, headers }).reply(200, () => {
+    if (largeDiff) {
+      const patch = `@@ -0,0 +1,550 @@\n${'+const value = 1;\n'.repeat(550)}`;
+      return ['src/one.ts', 'src/two.ts'].map((filename) => ({ filename, patch }));
+    }
+    return [{ filename: 'src/parse.ts', patch: `@@ -1,0 +1,1 @@\n+${code}` }];
+  }).persist();
   githubJson({ path: `${base}/issues/6`, headers }).reply(200, { number: 6, title: 'Handle null', body: 'Issue context', state: 'open' }).persist();
   githubJson({ path: new RegExp(`${base}/contents/src(?:/|%2F)parse\\.ts`), headers })
     .reply(200, { content: Buffer.from('return parse(input);').toString('base64') }).persist();
   githubJson({ method: 'POST', path: `${prPath}/reviews`, headers }).reply(200, (request) => {
+    assert.equal(progressComments.size, 0, 'progress was removed before publishing the review');
     const review = { ...jsonBody(request), id: 1, user: bot };
     reviews.push(review);
     return review;
   });
   githubJson({ method: 'PUT', path: `${prPath}/reviews/1`, headers }).reply(503, { message: 'Temporary failure' });
   githubJson({ method: 'PUT', path: `${prPath}/reviews/1`, headers }).reply(200, (request) => {
+    assert.equal(progressComments.size, 0, 'progress was removed before updating the summary');
     reviews[0].body = jsonBody(request).body;
     return reviews[0];
   });
@@ -209,11 +219,31 @@ test('updates the first review and keeps OpenRabbit threads across commands and 
     threadReplies.push(reply);
     return reply;
   });
-  githubJson({ path: `${base}/issues/7/comments?per_page=100`, headers }).reply(200, () => notices).persist();
+  githubJson({ path: `${base}/issues/7/comments?per_page=100`, headers })
+    .reply(200, () => [...progressComments.values(), ...notices]).persist();
   githubJson({ method: 'POST', path: `${base}/issues/7/comments`, headers }).reply(201, (request) => {
-    const notice = jsonBody(request);
-    notices.push({ ...notice, user: bot });
-    return notice;
+    const comment = { id: 300 + acknowledgments.length + notices.length, ...jsonBody(request), user: bot };
+    if (comment.body.includes('<!-- openrabbit-review-progress:')) {
+      assert.equal(progressComments.size, 0);
+      acknowledgments.push(comment.body);
+      progressComments.set(comment.id, comment);
+    } else {
+      assert.equal(progressComments.size, 0, 'progress was removed before publishing the failure notice');
+      notices.push(comment);
+    }
+    return comment;
+  }).persist();
+  const progressPath = new RegExp(`^${base}/issues/comments/(\\d+)$`);
+  githubJson({ method: 'PATCH', path: progressPath, headers }).reply(200, (request) => {
+    const comment = progressComments.get(Number(progressPath.exec(request.path)[1]));
+    assert.ok(comment);
+    comment.body = jsonBody(request).body;
+    return comment;
+  }).persist();
+  githubJson({ method: 'DELETE', path: progressPath, headers }).reply((request) => {
+    if (failProgressDelete) return { statusCode: 503, data: { message: 'Temporary deletion failure' } };
+    assert.ok(progressComments.delete(Number(progressPath.exec(request.path)[1])));
+    return { statusCode: 204 };
   }).persist();
   llm.intercept({ method: 'POST', path: '/api/v1/chat/completions', headers: { authorization: 'Bearer test-model-key' } })
     .reply(200, (request) => {
@@ -222,12 +252,21 @@ test('updates the first review and keeps OpenRabbit threads across commands and 
       assert.equal(model, 'moonshotai/kimi-k2.7-code');
       const prompt = messages[1].content;
       if (prompt.includes('Message to answer:')) {
+        assert.equal(progressComments.size, 0);
         assert.match(prompt, /Нужно обработать пустое значение/);
         assert.match(prompt, /Проверишь исправление/);
         assert.match(prompt, /input == null/);
         return { choices: [{ message: { content: JSON.stringify({ summary: { overview: 'Да, проверка теперь есть.' } }) } }] };
       }
       assert.match(prompt, /Issue context/);
+      assert.equal(progressComments.size, 1);
+      const [progress] = progressComments.values();
+      if (largeDiff) {
+        if (prompt.includes('Synthesis pass')) assert.match(progress.body, /Готовлю итоговую сводку\./);
+        if (prompt.includes('Pass 1 of 2')) assert.match(progress.body, /Проверяю группу файлов 1 из 2\./);
+        return { choices: [{ message: { content: '{"summary":{"overview":"Готово."}}' } }] };
+      }
+      assert.match(progress.body, /Запрос принял\. Проверяю изменения\./);
       if (prompt.includes('Previous inline review discussions')) {
         assert.match(prompt, /input == null/);
         assert.match(prompt, /Проверишь исправление/);
@@ -262,6 +301,8 @@ test('updates the first review and keeps OpenRabbit threads across commands and 
   }
   await processNext();
   assert.equal(reviews[0].comments.length, 1);
+  assert.equal(acknowledgments.length, 1);
+  assert.match(acknowledgments[0], /^Запрос принял\. Начинаю ревью\./);
 
   repo.pull.head.sha = 'fixed-sha';
   code = 'return input == null ? null : parse(input);';
@@ -312,11 +353,33 @@ test('updates the first review and keeps OpenRabbit threads across commands and 
   assert.ok(inlineComments.includes(root));
   assert.ok(inlineComments.includes(question));
   assert.ok(inlineComments.includes(threadReplies[0]));
+  assert.equal(acknowledgments.length, 3, 'thread replies, skipped commands and recovered publications did not start new reviews');
 
+  largeDiff = true;
+  failProgressDelete = true;
   assert.equal(await send('issue_comment', repo.command(92)), 202);
-  const failed = { ...queue.claim(), phase: 'notify' };
+  const firstAttempt = queue.claim();
+  const earlierSummary = reviews[0].body;
+  await assert.rejects(process(firstAttempt, AbortSignal.timeout(2000)), { status: 503 });
+  const [progressId] = progressComments.keys();
+  assert.ok(progressId);
+  assert.match(progressComments.get(progressId).body, /Готовлю итоговую сводку\./);
+  queue.requeue(firstAttempt, Date.now());
+
+  const retry = queue.claim();
+  await assert.rejects(process(retry, AbortSignal.timeout(2000)), { status: 503 });
+  assert.equal(acknowledgments.length, 4, 'retry reused the existing acknowledgment');
+  assert.match(progressComments.get(progressId).body, /^Повторяю ревью\. Попытка 2 из 3\./);
+  assert.equal(reviews[0].body, earlierSummary, 'summary was not updated while progress deletion failed');
+
+  failProgressDelete = false;
+  queue.requeue(retry, Date.now(), 'notify', 0);
+  const failed = queue.claim();
   await process(failed, AbortSignal.timeout(2000));
   await process(failed, AbortSignal.timeout(2000));
+  queue.finish(failed);
+  assert.equal(modelCalls, 10, 'both attempts reviewed two groups and synthesized a summary');
+  assert.equal(progressComments.size, 0);
   assert.equal(notices.length, 1);
   assert.match(notices[0].body, /\/review/);
 });

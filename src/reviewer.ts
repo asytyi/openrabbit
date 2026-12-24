@@ -141,6 +141,7 @@ const MAX_PATCH_LENGTH = 4000;
 const MAX_REPOSITORY_FILES = 200;
 const VALID_COMMENT_TYPES: ReviewCommentType[] = ['bug', 'scope-drift', 'reuse', 'security', 'question', 'suggestion', 'style'];
 const LARGE_DIFF_LINE_THRESHOLD = 1000;
+const REVIEW_PROGRESS_INTERVAL_MS = 10_000;
 const MAX_GROUP_PATCH_LINES = 500;
 const MAX_PASS_SUMMARY_CHARS = 4000;
 const REVIEW_LENS_VALUES: ReviewLens[] = ['default', 'security', 'socratic', 'performance', 'scope-guard'];
@@ -911,9 +912,11 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
   const pullRequestParams = { owner: context.owner, repo: context.repo, pull_number: context.pullNumber };
   const summaryReview = context.hosted?.summaryReview;
   const reportOperation = context.hosted?.reportOperation;
+  const progress = context.hosted?.progress;
   reportOperation?.('GitHub check PR and access');
   const pullRequest = await getReviewPullRequest(octokit, pullRequestParams, context.scope);
   if (!pullRequest) return;
+  await progress?.start();
   const { head, base } = pullRequest;
 
   async function ensureCurrentPullRequest(): Promise<void> {
@@ -1073,9 +1076,14 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
     const passSummaries: string[] = [];
     const passComments: ReviewComment[] = [];
     const passSuggestions: string[] = [];
+    let lastProgressUpdate = -Infinity;
     for (let index = 0; index < groups.length; index += 1) {
       const group = groups[index];
       const passLanguageLenses = buildLanguageLenses(group.files);
+      if (progress && performance.now() - lastProgressUpdate >= REVIEW_PROGRESS_INTERVAL_MS) {
+        await progress.update(`Проверяю группу файлов ${index + 1} из ${groups.length}.`);
+        lastProgressUpdate = performance.now();
+      }
       reportOperation?.(`LLM review pass ${index + 1}/${groups.length}`);
       const response = await runReviewPass({
         title: redactedTitle,
@@ -1093,6 +1101,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
       passSummaries.push(buildPassSummary(group.label, response.summary, response.separatePrSuggestions, reviewLanguage));
     }
     const priorSummaries = truncateText(passSummaries.join('\n\n'), MAX_PASS_SUMMARY_CHARS);
+    await progress?.update('Готовлю итоговую сводку.');
     reportOperation?.('LLM generate overall summary');
     const synthesisResponse = await runReviewPass({
       title: pullRequest.title,
@@ -1110,6 +1119,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
     allComments = dedupeComments(passComments);
     separatePrSuggestions = uniqueStrings([...passSuggestions, ...synthesisResponse.separatePrSuggestions]);
   } else {
+    await progress?.update('Проверяю изменения.');
     reportOperation?.('LLM generate review');
     const response = await runReviewPass({
       title: redactedTitle,
@@ -1209,6 +1219,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
       await octokit.rest.pulls.createReviewComment({ ...pullRequestParams, ...comment, commit_id: head.sha });
     }
 
+    await progress?.remove();
     await ensureCurrentPullRequest();
     reportOperation?.('GitHub update review summary');
     context.hosted?.signal.throwIfAborted();
@@ -1229,6 +1240,7 @@ export async function runReview(context: ReviewContext, octokit: Octokit = new O
     createParams.comments = mappedComments.map((c) => ({ path: c.path, position: c.position, body: c.body }));
   }
 
+  await progress?.remove();
   if (context.scope) await ensureCurrentPullRequest();
   reportOperation?.('GitHub publish review');
   context.hosted?.signal.throwIfAborted();
